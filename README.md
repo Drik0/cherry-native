@@ -84,6 +84,12 @@ Free storage: a game needs room for its shaders and pack, about 1.3× the size o
 | Fast Fusion | `040041E0212AE000` | update 262144 |
 | Hyrule Warriors: Age of Imprisonment | `04003F40232DE000` | update 196608 |
 | Super Mario Bros. Wonder - Nintendo Switch 2 Edition | `040015100B514001` | update 327680 (1.2.1) |
+| Yoshi and the Mysterious Book | `0400245021D2C000` | 1.0.2 |
+| Orbitals | `040032B023CA4000` | 1.1.2.0 |
+| Kirby and the Forgotten Land - Nintendo Switch 2 Edition | `04004D300C5AE001` | 1.1.0 (program 1) |
+| Nintendo Switch 2 Welcome Tour | `040057C02159A000` | v262144 |
+| Kirby Air Riders | `040077201BE50000` | v458752 |
+| The Duskbloods Network Test (not playable yet) | `0400D1D02399A000` | v0 |
 | Splatoon Raiders (not playable yet) | `0400380020056000` | update 65536 |
 
 ### Switch 1 (from Peanuts Native 0.2.0, 198 games)

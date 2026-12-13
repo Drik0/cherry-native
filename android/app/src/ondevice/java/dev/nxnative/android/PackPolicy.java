@@ -23,6 +23,12 @@ final class PackPolicy {
         return batteryPct < BATTERY_MIN && !charging ? "battery" : null;
     }
 
+    /** Cherry 348: the signature Peanuts 0.2.0's BuildService calls by reflection (hotMs: its heat cool-down). Without it the call failed, the log said "the packer's
+     *  pause rule cannot be read" and the build queue never waited for a low battery. Same rule as above: heat is still not a reason here */
+    static String reason(int batteryPct, boolean charging, int thermal, String was, boolean heatOverride, long hotMs) {
+        return reason(batteryPct, charging, thermal, was, heatOverride);
+    }
+
     /** Whether Go on anyway applies: never, there is no heat pause to lift */
     static boolean canOverride(String reason, int thermal) { return false; }
 
