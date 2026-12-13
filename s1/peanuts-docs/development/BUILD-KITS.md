@@ -325,7 +325,7 @@ one kit file at a time, and data only.
 
 `release-kits.sh <version> [--only <title ID>]... [--allow] [--dry-run]` checks before it uploads anything: `PN_KITS_KEY` is set, `kits.py
 verify` (every release game, or each `--only` game), `dm/games` and `peanuts/kits/games` as committed (a published kit must come back from the tag byte for byte), for a
-fix nothing changed outside `dm/games/<title ID>/` and `peanuts/kits/` and no `patches.py` against the tag `v<version>-1` (a hotfix's `v<version>` when it has no `-1`), and no published
+fix nothing changed outside `dm/games/<title ID>/` and `peanuts/kits/` and no `patches.py` against the release's newest tag `v<version>-N` (the highest N; a hotfix's `v<version>` when it has none), and no published
 version changed or gone. Then it signs. `--only` publishes those games' kits and index rows into the published manifest and index of the version; the
 first publish of a version takes every game. Afterwards it deletes the kits no manifest of the last three versions names (a hotfix X.Y.Z.W is one). `--dry-run` checks and downloads, but uploads,
 deletes and writes nothing.
@@ -350,6 +350,12 @@ deletes and writes nothing.
   A failure stops the build before anything is written (`BuildListener.NO_KIT`): the card and the Builds page offer **Try again** and **Use a kit file…**.
   Before the player allowed downloads, a kit on the phone still builds, and a missing one stops the build with **Allow build kit downloads** in place of
   **Try again**.
+- **A game of several programs** (title ID + n, n 1 to 15: `NUP.md`, Programs) has a kit per program. The build gets the kits of the
+  other programs the manifest names right after the game's own (`Kits.programs`, `BuildService.stepKit`), while downloads are allowed: program n's
+  build runs later in the packer's process. One that cannot be had then is logged (`not downloaded now`), and program n's job fetches it before
+  `Kits.place`; if it still cannot, that job fails with the reason and **Try again**, never with no kit. Before this, a remote APK fetched the picked
+  title's kit only: program 1 of SONIC X SHADOW GENERATIONS (`01005EA01C0FC001`) failed its build while the card said ready, and the game's
+  program switch found no program 1.
 - **The kit a build took stays pinned** (`pin-<title ID>.tsv` in the cache, a manifest of one row): the packer, the table readers and the pack's
   record use it even when a background check brings a newer manifest during the build, and pruning keeps it. Without internet a build stops at
   once, before any download timeout. When a newer kit (a fix) cannot be downloaded, a build of a game that was built before takes its previous kit
@@ -527,6 +533,57 @@ when an app update no longer brings it.
 
 A fix of a conversion: change the recipe, add its version on top of the port's text, open a pull request, and after its merge run
 `release-kits.sh --mods`. It needs no app release unless it needs a higher port level.
+
+## The catalogue
+
+**Get mods** in a game's Mods section offers the mods tried in Peanuts Native for that game. Each one comes from its makers' own site, never from
+this repository or its releases: an entry names where the mod is, what its makers allow, the mod kit that converts it when it needs one, and how each
+version of the mod played on a version of the game.
+
+### An entry
+
+`peanuts/catalog/<title ID>/<entry>.tsv`, the entry of a-z, 0-9 and `-`. A first line `# catalog entry`, `format 1`, then a field a row, tab-separated:
+
+| Field | Values |
+|---|---|
+| `name` | the mod's name |
+| `by` | who made it, as they name themselves, and who ported it when a mod kit converts it |
+| `site` | its page, https |
+| `license` | what its makers allow: `download-install` (a player downloads and installs it) or `ask-ok` (more, asked and answered) |
+| `source` | where the file is: `page <link>`, the download page, which the player's browser opens. The app downloads no mod itself |
+| `kit` | the mod kit that converts it, a port of `dm/games/<title ID>/mod_ports/` |
+| `status` | mod version, game version, `works`, `broken`, `port` (through its kit), `build` (a build with mods) or `untested`, the date, the device as model and Android version, one sentence, and optionally who tried it. A row each pair of versions |
+
+`name`, `by`, `license`, `source` and `status` are needed, `port` needs `kit`, and a `works` names its device. The words are for players: no dashes and
+no separator glyphs.
+
+```
+# catalog entry	format 1
+name	CTGP Deluxe
+by	CTGP Deluxe Team | Port by davdxpx
+site	https://www.ctgpdx.com/
+license	download-install
+source	page	https://www.ctgpdx.com/download
+kit	ctgpdx
+status	1.1.1	4.0.1	port	2026-11-29	AYN Thor (Android 13)	Its cups and tracks race in the game	davdxpx
+```
+
+### In the list
+
+`kits.py mods build` puts every entry into the mod kit list as `entry` rows: `entry`, title ID, entry, field, the values. So the catalogue is signed with the
+list, comes with every APK and changes without an app release (`release-kits.sh --mods`). An app of 0.1.10 or later passes the `entry` kind over, as it reads
+every row of the shape kind, title ID, a key of a-z, 0-9 and `-`, a value; `kits.py` refuses an entry whose rows would not have it. A published list's
+entries are replaced by the tree's, so an entry taken out of the tree is gone at the next publish: an app that fetched a list shows its entries only, not
+the ones its APK carries. In the app (`dev.peanuts.mods.ModCatalog`) a field or a
+kind of source it does not know is passed over, and an entry that is not well formed is left out alone. Entries and mod kits come only from the signed list:
+no kit file brings an entry, and **Use a kit file…** takes a mod kit only when the list names its SHA-256.
+
+### Get
+
+- A `page` source opens the download page. The player downloads the mod there and opens the download with **Add mod** (or shares it with Peanuts Native),
+  and its mod kit converts it as when it is added any other way.
+- When **Add mod** installs a mod that an entry's mod kit converted, `source.tsv` beside it says which entry it came from, its source and the day; the
+  app's other readers of a mod's folder never read it.
 
 ## From a bundled app
 

@@ -626,7 +626,7 @@ public final class Library {
                 });
             }
             for (LibraryScanner.Title x : t)   // the fonts and build id every ready game's env needs (GameEnv)
-                if (x.status == LibraryScanner.Status.READY && x.launch != null) { GameEnv.ensureFonts(a, x.titleId); GameEnv.ensureBuildId(a, x.titleId, x.launch); }
+                if (x.status == LibraryScanner.Status.READY && x.launch != null) { GameEnv.ensureDefaults(a, x.titleId); GameEnv.ensureBuildId(a, x.titleId, x.launch); }
         } catch (RuntimeException e) {   // a failed scan must not leave the library "scanning" for good
             UI.post(() -> { scanning = false; if (current == this) { render(); PackImportUi.scanned(a); LibrarySettings.scanned(); } });   // a waiting pick: its checks say what is wrong
         } }, "peanuts-scan").start();
@@ -654,7 +654,7 @@ public final class Library {
     }
 
     private static boolean listedIn(List<Upstream.Entry> list, LibraryScanner.Title t) {
-        for (Upstream.Entry e : list) if (samePath(e.gameDir, t.launch.getPath())) return true;
+        for (Upstream.Entry e : list) if (samePath(e.gameDir, t.launch.getPath()) && !Upstream.otherProgram(e.titleId, t.titleId, e.gameDir)) return true;
         return false;
     }
 
@@ -966,7 +966,8 @@ public final class Library {
             if (!showHidden && hiddenUnmounted.contains(e.gameDir)) continue;   // hidden (never removed): either its volume is not mounted right now, or
             // it is confirmed missing but kept for the player to see and Remove themselves (found in review); the "Hidden: N · Show" toggle reveals it
             LibraryScanner.Title hit = null;
-            for (LibraryScanner.Title t : titles) if (t.launch != null && samePath(e.gameDir, t.launch.getPath())) { hit = t; break; }
+            for (LibraryScanner.Title t : titles)
+                if (t.launch != null && samePath(e.gameDir, t.launch.getPath()) && !Upstream.otherProgram(e.titleId, t.titleId, e.gameDir)) { hit = t; break; }
             if (hit != null) taken.add(hit);
             out.add(new Row(g, e, hit));
         }
@@ -3467,7 +3468,7 @@ public final class Library {
                         left = PUi.button(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_add_a_dlc_folder), PUi.Kind.TONAL, Haptics.on(Haptics.Word.TICK, v -> LibraryFolders.pick(a, dev.peanuts.folders.FolderKinds.ADDONS, false)));
                     else if (nup && GameSheet.dlcFound(t))
                         left = PUi.button(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_import_again_with_dlc), PUi.Kind.TONAL, Haptics.on(Haptics.Word.TICK, v -> GameSheet.importAgain(a, this, t, CompanionPort.forTitle(catalog, t.titleId), null)));
-                    else left = PUi.button(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_open_the_game_page), PUi.Kind.TONAL, Haptics.on(Haptics.Word.CLICK, v -> openSheet.run()));
+                                        else left = PUi.button(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_open_the_game_page), PUi.Kind.TONAL, Haptics.on(Haptics.Word.CLICK, v -> openSheet.run()));
                     right = PUi.button(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.prepare_try_anyway_3), PUi.Kind.SOFT, v -> PUi.confirmDanger(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.prepare_try_anyway_2), dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_this_builds) + name + " without the shaders that come with its DLC. "
                             + "The base game runs, and what the DLC adds is drawn without them. Import again with DLC makes them later. "
                             + "Your game files and saves do not change.", "Try anyway", () -> tryAnyway(t)));
@@ -3477,6 +3478,7 @@ public final class Library {
                 case BuildListener.FILE_DAMAGED:
                 case BuildListener.WRONG_VERSION:
                 case BuildListener.INVALID_DUMP:
+                case BuildListener.VERSION_UNPLAYABLE:   // Peanuts 0.2.1: the update it plays from is added there; Retry stops the same way (#2184)
                     left = PUi.button(a, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_open_the_game_page), PUi.Kind.TONAL, Haptics.on(Haptics.Word.CLICK, v -> openSheet.run()));
                     right = null;
                     break;
@@ -3561,7 +3563,7 @@ public final class Library {
             String action = b.reimport && b.step.equals("import") && !BuildListener.OUT_OF_SPACE.equals(b.code) ? " Open the game page and tap Import again."
                     : BuildListener.ADDON_MISSING.equals(b.code) ? (btNup && PeanutsPrefs.addonDirs(a).isEmpty() && !GameSheet.dlcFound(bt) ? " No update and DLC folder is set. Tap Add a DLC folder, then import the game again."
                             : btNup && GameSheet.dlcFound(bt) ? " DLC for this game was found. Tap Import again with DLC to add it." : " Add the DLC on the game page's DLC card.")
-                    : BuildListener.FILE_DAMAGED.equals(b.code) || BuildListener.NO_KIT.equals(b.code) ? ""   // its message says what to do (Compressed.failure, Kits.fetch)
+                    : BuildListener.FILE_DAMAGED.equals(b.code) || BuildListener.NO_KIT.equals(b.code) || BuildListener.VERSION_UNPLAYABLE.equals(b.code) ? ""   // its message says what to do (Compressed.failure, Kits.fetch)
                     : BuildListener.FILE_MISSING.equals(b.code) ? " Open the game page to pick the file again."
                     : BuildListener.WRONG_VERSION.equals(b.code) ? (first.contains("Build anyway") ? "" : " To try it anyway, open the game page and tap Build anyway. Or choose the version it recommends on its Update card.")
                     : BuildListener.INVALID_DUMP.equals(b.code) ? (bt != null && bt.base != null && dev.peanuts.build.VersionFolder.is(bt.base.file) ? ""   // its message says where the files go (GitHub issue #370)

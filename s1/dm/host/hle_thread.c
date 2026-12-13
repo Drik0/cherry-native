@@ -371,6 +371,27 @@ void dm_thread_native_wait(int entering) {
     // PEANUTS(upstream-candidate) end
 }
 
+// OBS_GUEST_LOCK: a lock the game's own code lacks, around a function two of its threads run at once. Observation gates on the function's entry (enter) and on the
+// instruction before its one return (leave) take and give back one of these recursive locks (the profile's patches.tsv obs rows, keyed by the game's build). Waiting for it is a native HLE wait,
+// so the host's handoffs and the collector's pause count the thread as blocked. Ori and the Will of the Wisps (Unity 2018.4): the main thread (core 0) and
+// UnityGfxDeviceWorker (core 1) both insert into the NVN device's sorted registry with no lock (peanuts-docs/reference/threads.md "Two threads of a Unity NVN device")
+enum { NGUEST_LOCK = 16 };
+static pthread_mutex_t g_guest_lock[NGUEST_LOCK];
+static void guest_lock_init(void) {
+    pthread_mutexattr_t a; pthread_mutexattr_init(&a); pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
+    for (int i = 0; i < NGUEST_LOCK; i++) pthread_mutex_init(&g_guest_lock[i], &a);
+    pthread_mutexattr_destroy(&a);
+}
+static void guest_lock(uint64_t *regs, int param) {
+    (void)regs;
+    static pthread_once_t once = PTHREAD_ONCE_INIT; pthread_once(&once, guest_lock_init);
+    pthread_mutex_t *m = &g_guest_lock[(param >> 1) % NGUEST_LOCK];
+    if (param & 1) { pthread_mutex_unlock(m); return; }
+    if (!pthread_mutex_trylock(m)) return;
+    dm_thread_native_wait(1); pthread_mutex_lock(m); dm_thread_native_wait(0);
+}
+__attribute__((constructor)) static void guest_lock_attach(void) { gate_obs_set(OBS_GUEST_LOCK, guest_lock); }
+
 // The peers a handoff waits for are the ones it made runnable, not every runnable higher-priority thread of the core. The host runs a
 // lower-priority thread beside busy higher-priority threads of its core all the time (it has no per-core scheduler; core_preempt aside),
 // and waiting for those threads at a wake had no bound: Tears of the Kingdom's BootupBackgroundWorkThread (priority 58) waited at each

@@ -23,6 +23,15 @@ class Wiring(unittest.TestCase):
         self.assertIn('StickFloat.swipe(x - swX[s], y - swY[s], floatR[s], swipeSens)', t)
         self.assertIn('postDelayed(rest[s], StickFloat.SWIPE_REST_MS)', t)
 
+    def test_floated_stick_drawn_under_the_thumb_at_touch_down(self):
+        t = (JAVA / 'TouchControls.java').read_text(encoding='utf-8')
+        # drawn where the thumb came down while its input still waits for the first move, not only once it moved (the stick stayed home until then)
+        self.assertIn('boolean fl = floatId[s] >= 0;', t)
+        self.assertNotIn('floatId[s] >= 0 && waitT[s] < 0;   // Floating', t)
+        # the touch-down redraws in its own frame; a touch that turns out a tap draws the stick back home
+        self.assertRegex(t, r'waitT\[s\] = e\.getEventTime\(\);[^\n]*\n\s*invalidate\(\);')
+        self.assertIn('floatId[s] = -1; invalidate();   // drawn back home\n                    if (st == StickFloat.TAP', t)
+
 
 @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'no JDK')
 class SticksJvm(unittest.TestCase):

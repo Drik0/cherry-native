@@ -154,16 +154,17 @@ int main(int argc, char **argv) {
     if (strcmp(cmd, "verify") && strcmp(cmd, "cat") && nximport_keys(keys)) return die("keys");
     if (!strcmp(cmd, "probe")) {
         for (; a < argc; a++) {
-            NxImportInfo info[32]; int n = 0; double t = now();
-            if (nximport_probe(argv[a], info, 32, &n)) { fprintf(stderr, "%s: %s\n", argv[a], nximport_last_error()); continue; }
+            NxImportInfo *info = NULL; int n = 0; double t = now();
+            if (nximport_probe_all(argv[a], &info, &n)) { fprintf(stderr, "%s: %s\n", argv[a], nximport_last_error()); continue; }
             printf("%s  (%d title%s, %.2fs)\n", argv[a], n, n == 1 ? "" : "s", now() - t);
-            for (int i = 0; i < n && i < 32; i++) printf("  title %s  app %s  kind %s  version %u  name \"%s\"  publisher \"%s\"\n", info[i].title_id, info[i].app_id, info[i].kind == 0 ? "base" : info[i].kind == 1 ? "update" : "dlc", info[i].version, info[i].name, info[i].publisher);
-            for (int i = 0; i < n && i < 32; i++) printf("  size %s  %llu  unpack %llu  check %llu\n", info[i].title_id, info[i].size, info[i].unpack, info[i].check);
-            for (int i = 0; i < n && i < 32; i++) if (info[i].programs & (info[i].programs - 1)) {   // more than one program: a multi-program application
+            for (int i = 0; i < n; i++) printf("  title %s  app %s  kind %s  version %u  name \"%s\"  publisher \"%s\"\n", info[i].title_id, info[i].app_id, info[i].kind == 0 ? "base" : info[i].kind == 1 ? "update" : "dlc", info[i].version, info[i].name, info[i].publisher);
+            for (int i = 0; i < n; i++) printf("  size %s  %llu  unpack %llu  check %llu\n", info[i].title_id, info[i].size, info[i].unpack, info[i].check);
+            for (int i = 0; i < n; i++) if (info[i].programs & (info[i].programs - 1)) {   // more than one program: a multi-program application
                 printf("  programs %s ", info[i].title_id);
                 for (int b = 0; b < 32; b++) if (info[i].programs >> b & 1) printf(" %d", b);
                 printf("  (one game each: nup --program <n>; 0 is read by default)\n");
             }
+            free(info);
         }
         return 0;
     }

@@ -22,6 +22,7 @@
 #include "vka_gml.h"
 #include "vka_texlimit.h"
 #include "vka_lowram.h"   // Cherry: the low-RAM image cache ceiling (Legacy), kept over Peanuts 0.2.0
+#include "vka_linger.h"   // PEANUTS
 #include "vka_spvpatch.h"
 #include "game_profile.h"
 #include "vka_texown.h"
@@ -2448,9 +2449,11 @@ static void img_limit_update(uint64_t cur_frame) {   // caller holds g_tmu
 }
 typedef struct { vka_img *im; uint64_t last; int gpu; } prune_ent;
 static int prune_cmp(const void *a, const void *b) { const prune_ent *x = a, *y = b; return vktl_order(x->gpu, x->last, y->gpu, y->last); }
+static void img_dead_sweep_locked(uint64_t cur_frame);   // PEANUTS: dead GPU-written images (below mtl_tex_release)
 static void vka_tex_prune_locked(void) {
     uint64_t cur_frame = vka_frame();
     if (!cur_frame) return;
+    img_dead_sweep_locked(cur_frame);   // PEANUTS: before the limit: dead render targets go whatever the cache's size
     vktl_cfg cfg = img_cfg();
     img_limit_update(cur_frame);
     int pressed = g_psi.pressed;
@@ -3057,10 +3060,12 @@ static void linger_prune_locked(void) {
 }
 static int linger_keep(vka_img *im, const tex_t *t) {   // the texture object's reference, kept: 1
     static int on = -1; if (on < 0) on = VKA_ENV("DM_VK_TEX_LINGER", 1);
-    if (!on || !im || !t->mem || !im->gpu_owned || im->refs != 1 || im->linger) return 0;
+    static int fresh = -1; if (fresh < 0) fresh = VKA_ENV("DM_VK_TEX_LINGER_FRESH", 1);   // PEANUTS: an image the replay has not drawn yet, used this frame (vka_linger.h, issue #1499)
+    uint64_t vka_frame(void);
+    if (!im || !vkln_keep(on, t->mem != NULL, im->gpu_owned, im->refs, im->linger != 0, fresh, im->mode == ST_ZERO, vka_frame(), im->last_frame)) return 0;
     linger_prune_locked();
     if (g_nlinger == LINGER_MAX) { int o = 0; for (int i = 1; i < g_nlinger; i++) if (g_linger[i]->linger < g_linger[o]->linger) o = i; linger_drop_at(o); }
-    uint64_t vka_frame(void); im->linger = vka_frame() + 1;   // (+1: never 0)
+    im->linger = vka_frame() + 1;   // (+1: never 0)
     g_linger[g_nlinger++] = im;
     return 1;
 }
@@ -3093,6 +3098,42 @@ void mtl_tex_release(tex_t *t) {
     if (im && !linger_keep(im, t)) unref_locked(im);   // PEANUTS: a GPU-drawn image lingers (linger_keep)
     pthread_mutex_unlock(&g_tmu);
 }
+// PEANUTS begin: dead GPU-written images (issue #1499, Cult of the Lamb; peanuts-docs/reference/rendering.md "Superseded render targets kept until memory runs out"). A GPU-written
+// image is never a prune candidate, and a texture finds an image again only by storage and shape (vka_tex_get's same_shape scan). Unity's dynamic resolution draws its
+// targets at a new size over the same memory (1530x861, 1361x766, 1516x853, ...), so every size made an image and the old ones stayed until the GPU ran out of memory.
+// Every 60 frames, whatever the cache's limit, the dead ones (vktl_dead_kind) are evicted. DM_VK_IMG_DEAD=0 (live): counted and logged only
+static void img_dead_sweep_locked(uint64_t cur_frame) {
+    static uint64_t next;
+    if (cur_frame < next) return;
+    next = cur_frame + 60;
+    int on = VKA_ENV("DM_VK_IMG_DEAD", 1);   // (live: VKA_ENV caches it per call site)
+    static vka_img **dead; static int cap; int nd = 0, n1 = 0, n2 = 0; uint64_t b1 = 0, b2 = 0;
+    if (cap < g_nlive) { vka_img **d = realloc(dead, (size_t)(g_nlive + 256) * sizeof *d); if (!d) return; dead = d; cap = g_nlive + 256; }
+    uint64_t done_fence = vka_done();
+    for (int i = 0; i < g_nlive; i++) {
+        vka_img *im = g_live[i];
+        if (!im->gpu_owned) continue;
+        int busy = im->holds || im->nkids || im->linger || im->is_video || im->rw_pend || im->cpu_dirty || im->par;
+        int fence_pending = im->last_fence && done_fence < im->last_fence, newer = 0, gone = 0;
+        if (busy || fence_pending || !im->last_frame || cur_frame <= im->last_frame || cur_frame - im->last_frame < (uint64_t)VKTL_GPU_FRAMES) continue;   // (the rule's cheap part first: no walk for an image in use)
+        if (im->mem) { int k; for (vka_img *o = live_first(im->mem, &k); o && !newer; o = live_next(o, im->mem, &k)) newer = o != im && o->last_frame > im->last_frame; }
+        if (!newer) { const void *own = g_tex_own.klen ? nvn_hm_get(&g_tex_own, &im->serial) : NULL; gone = own && !tex_obj_holds((uintptr_t)own, im->serial); }
+        int kind = vktl_dead_kind(cur_frame, im->last_frame, 1, busy, fence_pending, newer, gone);
+        if (!kind) continue;
+        if (kind == 1) { n1++; b1 += im->bytes; } else { n2++; b2 += im->bytes; }
+        dead[nd++] = im;
+    }
+    if (!nd) return;
+    uint64_t before = g_img_bytes + vka_imem_zbytes();
+    if (on) for (int i = 0; i < nd; i++) img_evict_locked(dead[i]);   // (collected first: an eviction changes g_live)
+    uint64_t after = g_img_bytes + vka_imem_zbytes();
+    if (on) { g_img_evict_n += (uint64_t)nd; g_img_evict_b += before > after ? before - after : 0; }
+    static _Atomic int nlog;   // (a line per sweep that found any, the first 64)
+    if (atomic_fetch_add(&nlog, 1) < 64)
+        VLOG("dead GPU-written images: %d superseded (%.1f MiB), %d orphaned (%.1f MiB)%s; %d live, %.0f MiB of images (DM_VK_IMG_DEAD=%d)",
+             n2, b2 / 1048576.0, n1, b1 / 1048576.0, on ? ", evicted" : ", kept", g_nlive, after / 1048576.0, on);
+}
+// PEANUTS end
 // Linear textures the GPU wrote in this submission. Metal makes a linear texture on the pool buffer, so what the GPU renders there is in guest memory for the CPU to read
 // (agl reads small linear render targets back on the CPU, such as a 1x1 R16F one in Donkey Kong Bananza's level); here the image is copied back into the storage
 static vka_img **g_wb; static int g_nwb, g_wbcap;

@@ -58,6 +58,7 @@ int plat_mem_write(uint64_t addr, const void *src, size_t len) { struct iovec l 
 uint64_t plat_slot_key_entry(unsigned slot) { (void)slot; return 0x40; }
 void *dm_module_arena_tail(size_t size) { (void)size; return NULL; }
 void dm_input_set(uint64_t b, int32_t lx, int32_t ly, int32_t rx, int32_t ry) { (void)b; (void)lx; (void)ly; (void)rx; (void)ry; }
+void dm_companion_pad_set(uint64_t b, int32_t lx, int32_t ly, int32_t rx, int32_t ry) { (void)b; (void)lx; (void)ly; (void)rx; (void)ry; }
 static _Atomic uint64_t g_pad_now; static _Atomic int n_pad_raw;
 void dm_pad_raw(uint32_t *npad, uint64_t *b, int32_t a[4]) { atomic_fetch_add(&n_pad_raw, 1); if (npad) *npad = 0x20; if (b) *b = atomic_load(&g_pad_now); if (a) a[0] = a[1] = a[2] = a[3] = 0; }
 void (*_Atomic dm_pad_gate)(int slot, uint64_t *buttons, int32_t axes[4]);

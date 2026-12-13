@@ -349,12 +349,24 @@ final class Pack {
     static String playableIdOf(File game) throws IOException {
         String id = titleIdOf(game);
         if (Profile.of(id) != null) return id;
+        List<String> members = nupMembers(game);
+        if (!members.isEmpty()) return members.get(0);
         for (Profile p : Profile.otherPrograms(id)) {
             File d = DumpLayout.programDir(game, Profile.program(p.titleId));
             File npdm = d == null ? null : new File(d, "exefs/main.npdm");
             if (npdm != null && npdm.isFile() && programId(npdm).equals(p.titleId)) return p.titleId;
         }
         return id;
+    }
+
+    /**
+     * The games of a collection in a .nup: the programs n &gt; 0 this APK has a profile for, when it has none for program 0 (Kingdom Hearts HD 1.5+2.5 ReMIX is
+     * one application: its menu is program 0, its games are programs 1 and 3). Each is a card of its own (Add game, the library), played from the same .nup with
+     * its own pack (&lt;its ID&gt;-work/android-pack beside it, pack_android.py --program n), as oe::ExecuteProgram plays a program (Edition.program). Empty for a
+     * dump folder and for every other .nup
+     */
+    static List<String> nupMembers(File game) {
+        return new ArrayList<>();   // Cherry: Nup reads no program n > 0 yet (Peanuts 0.2.0 multi-program .nup not ported), so no collection
     }
 
     private static long le32(byte[] b, int o) {

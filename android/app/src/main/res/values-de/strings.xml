@@ -714,6 +714,8 @@
     </string-array>
     <string-array name="arr_rotation">
         <item>Querformat</item>
+        <item>Querformat (fest)</item>
+        <item>Umgekehrtes Querformat (fest)</item>
         <item>Automatisch</item>
     </string-array>
     <string-array name="arr_display">

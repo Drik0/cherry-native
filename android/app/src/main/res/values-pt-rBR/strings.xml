@@ -718,6 +718,8 @@
     </string-array>
     <string-array name="arr_rotation">
         <item>Paisagem</item>
+        <item>Paisagem (fixa)</item>
+        <item>Paisagem invertida (fixa)</item>
         <item>Automático</item>
     </string-array>
     <string-array name="arr_display">
@@ -991,6 +993,10 @@
     <string name="home_nup_in_place">%1$s (.nup usado onde está, escolhido pelo seletor de arquivos)</string>
     <string name="home_shaders_present">presentes (%1$s)</string>
     <string name="home_landscape_the_game_window_stays">Paisagem: a janela do jogo fica na horizontal num celular</string>
+    <string name="home_rotation_fixed">Paisagem (fixa): a janela do jogo fica sempre do mesmo lado e nunca vira</string>
+    <string name="home_rotation_reverse">Paisagem invertida (fixa): a janela do jogo fica sempre do outro lado e nunca vira</string>
+    <string name="ui021_saves_folder">Pasta de saves</string>
+    <string name="ui021_not_read">Não lido</string>
     <string name="home_automatic_the_game_follows_the">Automático: o jogo segue a rotação do celular, inclusive retrato</string>
     <string name="home_auto_hidden_while_a_controller">Auto: oculto enquanto um controle estiver conectado</string>
     <string name="home_default">Padrão</string>
@@ -1623,4 +1629,35 @@
     <string name="panel_fps_restart">Salvo: %1$s vale quando você reiniciar o jogo</string>
     <string name="ui_space_build_q">Falta espaço?</string>
     <string name="ui_space_build_note">O preparo pode ficar sem espaço no meio e parar. Libere espaço antes, ou prepare mesmo assim: a estimativa é aproximada.</string>
-    <string name="ui_space_build_anyway">Preparar mesmo assim</string></resources>
+    <string name="ui_space_build_anyway">Preparar mesmo assim</string>    <string name="ui349_copying_the_save">Copiando o save</string>
+    <string name="ui349_the_save_was_not_copied">"O save não foi copiado: "</string>
+    <string name="ui349_copying_the_saves">Copiando os saves</string>
+    <string name="ui349_keep_the_one_played_until_now">Manter o que foi jogado até agora</string>
+    <string name="ui349_keep_the_one_there">Manter o que está lá</string>
+    <string name="ui349_keep_the_newer_one">Manter o mais novo</string>
+    <string name="ui349_keep_the_older_one">Manter o mais antigo</string>
+    <string name="ui349_copying_the_saves_you_chose">Copiando os saves escolhidos</string>
+    <string name="ui349_on_or_off_is_kept_for_this_game_the_othe">Ligado ou desligado fica salvo para este jogo. As outras escolhas valem para todos os jogos.</string>
+    <string name="ui349_fix_the_saves_folder">Corrigir a pasta de saves</string>
+    <string name="ui349_layout_to_edit">Layout para editar</string>
+    <string name="ui349_save_as">Salvar como…</string>
+    <string name="ui349_save_this_game_s_layout_as">Salvar o layout deste jogo como</string>
+    <string name="ui349_color">"Cor: "</string>
+    <string name="ui349_color_2">Cor</string>
+    <string name="ui349_editor_background">Fundo do editor</string>
+    <string name="ui349_what_the_layout_editor_and_the_preview_s">O que o editor de layout e a prévia mostram onde fica a imagem do jogo. A última imagem de um jogo fica guardada no seu celular quando você sai dele.</string>
+    <string name="ui349_not_a_picture">Não é uma imagem</string>
+    <string name="ui349_nothing_was_changed_pick_a_picture_for_e">Nada foi alterado. Escolha uma imagem, por exemplo uma captura de tela.</string>
+    <string name="ui349_a_skin_changes_how_the_controls_look_whe">Uma skin muda a aparência dos controles. A posição, o tamanho e o que eles apertam continuam iguais.</string>
+    <string name="ui349_replace">"Substituir "</string>
+    <string name="ui349_the_skin">"A skin "</string>
+    <string name="ui349_the_skin_was_not_imported">A skin não foi importada</string>
+    <string name="ui349_turn_off_anyway">Desligar mesmo assim</string>
+    <string name="ui349_tested_in_peanuts_native">Testado no Peanuts Native</string>
+    <string name="ui349_get">Baixar</string>
+    <string name="ui349_installed">Instalado</string>
+    <string name="ui349_it_was_made_for_another_version_of">"Foi feito para outra versão de "</string>
+    <string name="ui349_open_the_download_page">Abrir a página de download</string>
+    <string name="ui349_no_browser">Nenhum navegador</string>
+    <string name="ui349_no_app_here_opens_web_pages_open">"Nenhum app aqui abre páginas da web. Abra "</string>
+</resources>

@@ -728,15 +728,17 @@ final class GameSettings {
         names.addView(meta);
         bar.addView(names, Ui.weight());
         if (play) {   // Play: a round banana button, so the name keeps the room
+            boolean prepareFirst = Pack.isDump(new File(g.gameDir)) && shadersNeeded(new File(g.packDir), g.titleId);   // 349: as split's big button
             ImageView b = new ImageView(a);
-            b.setImageDrawable(Ui.icon(a, R.drawable.ic_play, R.color.bn_on_banana));
+            b.setImageDrawable(Ui.icon(a, prepareFirst ? R.drawable.ic_build : R.drawable.ic_play, R.color.bn_on_banana));
             b.setPadding(Ui.dp(a, 10), Ui.dp(a, 10), Ui.dp(a, 6), Ui.dp(a, 10));   // the triangle looks centred a little right of its box
             b.setBackground(Ui.round(Ui.col(a, R.color.bn_banana), Ui.dp(a, 999), 0, 0));
-            b.setContentDescription(Tx.s(R.string.common_play));
-            b.setTooltipText(Tx.s(R.string.common_play));
+            String what = Tx.s(prepareFirst ? R.string.common_prepare_shaders : R.string.common_play);
+            b.setContentDescription(what);
+            b.setTooltipText(what);
             b.setClickable(true);
             b.setFocusable(true);
-            b.setOnClickListener(v -> a.launch(g));
+            b.setOnClickListener(v -> { if (prepareFirst) a.prepareShaders(g); else a.launch(g); });
             LinearLayout.LayoutParams pl = new LinearLayout.LayoutParams(Ui.dp(a, 44), Ui.dp(a, 44));
             pl.setMarginStart(Ui.dp(a, 8));
             bar.addView(b, pl);
@@ -766,8 +768,12 @@ final class GameSettings {
         ls.addView(left);
         body.addView(ls, new LinearLayout.LayoutParams(Ui.dp(a, 180), ViewGroup.LayoutParams.MATCH_PARENT));
         if (play) {
-            android.widget.Button b = Ui.button(a, Tx.s(R.string.common_play), Ui.Kind.PRIMARY, v -> a.launch(g));
-            b.setCompoundDrawablesRelativeWithIntrinsicBounds(Ui.icon(a, R.drawable.ic_play, R.color.bn_on_banana), null, null, null);
+            // 349: a dump whose shaders are not made yet (the page's "Shaders needed" card) gets Prepare shaders as its big button, as Home's card does: a first Play
+            // only met the same card, and a start without the shaders compiled them while playing
+            boolean prepareFirst = Pack.isDump(new File(g.gameDir)) && shadersNeeded(new File(g.packDir), g.titleId);
+            android.widget.Button b = prepareFirst ? Ui.button(a, Tx.s(R.string.common_prepare_shaders), Ui.Kind.PRIMARY, v -> a.prepareShaders(g))
+                    : Ui.button(a, Tx.s(R.string.common_play), Ui.Kind.PRIMARY, v -> a.launch(g));
+            b.setCompoundDrawablesRelativeWithIntrinsicBounds(Ui.icon(a, prepareFirst ? R.drawable.ic_build : R.drawable.ic_play, R.color.bn_on_banana), null, null, null);
             b.setCompoundDrawablePadding(Ui.dp(a, 4));
             left.addView(b, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(a, 44)));
         }
@@ -1092,6 +1098,30 @@ final class GameSettings {
     private static void display(MainActivity a, Game g, Runnable done) {   // Fit / Stretch: Default (Settings' choice) first, then the game's own
         ownChoice(a, g, Tx.s(R.string.common_display), Tx.arr(R.array.arr_display), Prefs.ownStretch(a, g.titleId) ? (Prefs.stretch(a, g.titleId) ? 1 : 0) : -1,
                   Tx.arr(R.array.arr_display)[Prefs.stretch(a) ? 1 : 0], w -> Prefs.stretchOwn(a, g.titleId, w < 0 ? null : w == 1), done);
+    }
+
+    // ---- The ctl/adb "display" key (dev.peanuts.ctl.Up, by reflection): fit / stretch / fill for one game ----
+
+    /** Whether Display offers Fill for the game (a profile with camera aspects or an aspect plan) */
+    static boolean fillable(android.content.Context c, String titleId) { return fillable(Profile.of(titleId)); }
+
+    /** The game's Display as the launcher starts it: "Fill", "Stretch" or "Fit" first */
+    static String displayLabel(android.content.Context c, String titleId) {
+        if (filling(c, titleId)) return "Fill";
+        return Prefs.stretch(c, titleId) ? "Stretch" : "Fit";
+    }
+
+    /** fit, stretch or fill as the game's own choice; "default" removes it. Fill only where fillable (else IllegalArgumentException) */
+    static void setDisplay(android.content.Context c, String titleId, String value) {
+        switch (value) {
+            case "fit": Prefs.aspect(c, titleId, null); Prefs.stretchOwn(c, titleId, false); break;
+            case "stretch": Prefs.aspect(c, titleId, null); Prefs.stretchOwn(c, titleId, true); break;
+            case "fill":
+                if (!fillable(Profile.of(titleId))) throw new IllegalArgumentException(titleId + " has no Fill (no camera aspect or aspect plan in its profile)");
+                Prefs.stretchOwn(c, titleId, false); Prefs.aspect(c, titleId, ScreenShape.CHOICE); break;
+            case "default": Prefs.aspect(c, titleId, null); Prefs.stretchOwn(c, titleId, null); break;
+            default: throw new IllegalArgumentException("display takes fit, stretch, fill or default, not " + value);
+        }
     }
 
     /** The Picture size choices, largest first ("100 %" … PictureFit.SIZE_MIN), and the index of a size among them (Settings uses them too) */

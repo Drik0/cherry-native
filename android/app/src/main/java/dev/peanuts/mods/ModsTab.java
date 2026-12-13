@@ -774,7 +774,7 @@ public final class ModsTab {
         name.setSingleLine(true);
         name.setEllipsize(TextUtils.TruncateAt.END);
         r.addView(name, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
-        TextView chip = chip(c, m.hasCode() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_needs_a_build) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.game_next_start));
+        TextView chip = chip(c, m.misplaced() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui021_not_read) : m.hasCode() ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui296_needs_a_build) : dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.game_next_start));   // as the Mods section's (ModsSection.modRow)
         if (m.hasCode()) { chip.setTextColor(0xFF2A1D0C); ((GradientDrawable) chip.getBackground()).setColor(YELLOW); }
         r.addView(chip);
         Switch sw = new Switch(c);

@@ -951,7 +951,11 @@ static int present_one(const pq_item *it) {
     int one = one_pass_wanted(), scaler = fsr_wanted() || one >= 0;
     // Cherry: FSR 1 (not a one-pass scaler) also at 1:1 when sharpening is on (DM_VK_FSR_SHARP >= 0): a game that scales its own scene to the window reached the screen
     // with no sharpening at all and looked softer than its handheld picture, which FSR scales; EASU at 1:1 places it, RCAS sharpens it
-    int sharp11 = one < 0 && fsr_wanted() && dw == cw && dh == ch && VKA_ENVF("DM_VK_FSR_SHARP", 0.25) >= 0;
+    // 349: SGSR (the default scaler) too: at 1:1 it has nothing to scale and the TV picture reached the screen unsharpened, so that frame takes FSR's EASU + RCAS
+    // path, which only sharpens there (DM_VK_FSR_SHARP; -1 turns it off for both)
+    int same = dw == cw && dh == ch && VKA_ENVF("DM_VK_FSR_SHARP", 0.25) >= 0;
+    int sgsr11 = one == PS_SGSR1 && same;
+    int sharp11 = (one < 0 && fsr_wanted() && same) || sgsr11;
     int fsr = blit > 0 && scaler && (dw > cw || dh > ch || sharp11) && (im->usage & VK_IMAGE_USAGE_SAMPLED_BIT)
               && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
     if (!fsr && scaler && im) { static int told; if (!told++) VLOGQ(present, "%s wanted but not used: blit %d, picture %dx%d -> %dx%d, usage %#x, linear filter %d", one >= 0 ? g_ps_names[one] : "FSR", blit, cw, ch, dw, dh,
@@ -961,9 +965,9 @@ static int present_one(const pq_item *it) {
         else VRED_ONCE("FSR: swapchain image %u has no attachment view: blitted", idx);
         fsr = 0;
     }
-    if (fsr && one >= 0 && scale_copy(cb, k, idx, im, one, cx, cy, cw, ch, dx, dy, dw, dh)) {
+    if (fsr && one >= 0 && !sgsr11 && scale_copy(cb, k, idx, im, one, cx, cy, cw, ch, dx, dy, dw, dh)) {
         blit = -1;
-    } else if (fsr && one < 0 && fsr_ready(g_swap_fmt) && fsr_mid(k, (uint32_t)dw, (uint32_t)dh) && fsr_copy(cb, k, idx, im, cx, cy, cw, ch, dx, dy, dw, dh)) {
+    } else if (fsr && (one < 0 || sgsr11) && fsr_ready(g_swap_fmt) && fsr_mid(k, (uint32_t)dw, (uint32_t)dh) && fsr_copy(cb, k, idx, im, cx, cy, cw, ch, dx, dy, dw, dh)) {
         blit = -1;
     } else if (rot_rotates(g_pre) || vka_swap_rb() || (ownfmt && g_sview[idx])) {
         int ok = im && im->inited && im->aspect == VK_IMAGE_ASPECT_COLOR_BIT && im->f.kind == 0 && im->samples == 1 && (im->usage & VK_IMAGE_USAGE_SAMPLED_BIT) && g_sview[idx];

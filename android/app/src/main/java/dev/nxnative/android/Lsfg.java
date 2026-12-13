@@ -140,6 +140,8 @@ final class Lsfg {
         return null;
     }
 
+    /** Peanuts 0.2.1's argument order */
+    static void env(Context c, String titleId, List<String> env) { env(c, env, titleId); }
     /** The host's switches for a run of the game (its own settings, else the main screen's; env.txt lines come after these and win) */
     static void env(Context c, List<String> env, String titleId) {
         File dll = find(c);
@@ -165,6 +167,8 @@ final class Lsfg {
         return g;
     }
 
+    /** Peanuts 0.2.1's argument order */
+    static TextView rows(Context c, LinearLayout box, String status, String titleId, Runnable apply) { return rows(c, box, status, apply, titleId); }
     /**
      * The settings rows (the main screen's dialog: titleId null, the defaults; a game's Game settings and the in-game panel: that game's own values, each written as
      * the game's own); apply runs after each change (in game: Native.frameGenSet). Returns the status line (null without LSFG in this build)
@@ -185,6 +189,7 @@ final class Lsfg {
         on.setChecked(on(c, titleId));
         on.setOnCheckedChangeListener((b, v) -> { prefs(c).edit().putBoolean(key("lsfg", titleId), v).commit(); vis.run(); apply.run(); });
         box.addView(on);
+        if (titleId != null) { TextView own = new TextView(c); own.setText(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui349_on_or_off_is_kept_for_this_game_the_othe)); own.setTextSize(12); box.addView(own); }
         TextView st = new TextView(c);
         st.setText(status);
         st.setTextSize(12);
@@ -213,7 +218,13 @@ final class Lsfg {
     }
 
     /** The running game's settings to the host (its own, else the main screen's) */
-    static void push(Context c, String titleId) { if (!Native.s1) Native.frameGenQuality(quality(c, titleId)); Native.frameGenSet(on(c, titleId), multiplier(c, titleId), target(c, titleId), flow(c, titleId)); }
+    static void push(Context c, String titleId) {
+        boolean enabled = on(c, titleId);
+        dev.peanuts.display.RunningDisplayMode.beforeFrameGeneration(c, enabled);   // Peanuts 0.2.1: release the window request before enabling FG
+        if (!Native.s1) Native.frameGenQuality(quality(c, titleId));
+        Native.frameGenSet(enabled, multiplier(c, titleId), target(c, titleId), flow(c, titleId));
+    }
+
 
     /**
      * While the game runs (GameActivity.hostSetup to onDestroy): the multiplier and target in use follow the screen. A saved 4x held to 2x on a screen at 60 Hz stayed 2x

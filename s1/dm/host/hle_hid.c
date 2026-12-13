@@ -32,6 +32,11 @@ _Static_assert(sizeof(NpadState) == 0x28, "NpadState");
 // their own path because a connected controller publishes its whole state on every change (a DualShock 4's sticks change all the time), which overwrote them on the shared one;
 // the separate paths also keep scripted input out of DM_REC, which records the physical ones (rec_read)
 static _Atomic uint64_t g_btn, g_axes, g_latch, g_sc_btn, g_sc_axes, g_sc_latch, g_pad_btn[DM_PLAYERS], g_pad_axes[DM_PLAYERS], g_pad_latch[DM_PLAYERS];
+// PEANUTS begin: the companion's virtual pad (dm/peanuts: the runtime's buttons and sticks for player 1) has a path of its own, ORed with the keyboard / touch one. On the
+// shared path each of its updates (a stick back to the centre, a button let go: whole states, as a connected controller publishes) wrote over a button held on the
+// on-screen controls, which the game then no longer read while the controls still drew it held, until the finger moved again
+static _Atomic uint64_t g_cp_btn, g_cp_axes, g_cp_latch;
+// PEANUTS end
 static _Atomic int64_t g_sampling = 1 << 16;   // starts high so the history entries below the newest keep positive sampling numbers
 static uint64_t pack(int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
     return (uint64_t)(uint16_t)lx | (uint64_t)(uint16_t)ly << 16 | (uint64_t)(uint16_t)rx << 32 | (uint64_t)(uint16_t)ry << 48;
@@ -59,6 +64,10 @@ void dm_pad_set_player(int p, uint64_t buttons, int32_t lx, int32_t ly, int32_t 
     if (!p) shake_note();
 }
 void dm_pad_set(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) { dm_pad_set_player(0, buttons, lx, ly, rx, ry); }
+// PEANUTS: the companion's pad (g_cp_*, above)
+void dm_companion_pad_set(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
+    uint64_t old = atomic_exchange(&g_cp_btn, buttons); atomic_fetch_or(&g_cp_latch, buttons & ~old); atomic_store(&g_cp_axes, pack(lx, ly, rx, ry));
+}
 static void script_set(uint64_t buttons, int32_t lx, int32_t ly, int32_t rx, int32_t ry) {
     uint64_t old = atomic_exchange(&g_sc_btn, buttons); atomic_fetch_or(&g_sc_latch, buttons & ~old); atomic_store(&g_sc_axes, pack(lx, ly, rx, ry));
     shake_note();
@@ -473,8 +482,8 @@ static void fill(NpadState *s, uint32_t id, uint32_t style) {
     uint64_t b = 0; int32_t a[4] = {0};
     if (!pl) {
         keys_sync();   // DM_KEYS frame steps due in this frame, before the read
-        b = atomic_load(&g_btn) | atomic_exchange(&g_latch, 0);
-        uint64_t k = atomic_load(&g_axes); for (int i = 0; i < 4; i++) a[i] = ax(k, i);
+        b = atomic_load(&g_btn) | atomic_exchange(&g_latch, 0) | atomic_load(&g_cp_btn) | atomic_exchange(&g_cp_latch, 0);   // PEANUTS: and the companion's pad
+        uint64_t k = atomic_load(&g_axes), cp = atomic_load(&g_cp_axes); for (int i = 0; i < 4; i++) a[i] = pick(ax(k, i), ax(cp, i));
     }
     for (int p = 0; p < DM_PLAYERS; p++) if (src >> p & 1) {
         b |= atomic_load(&g_pad_btn[p]) | atomic_exchange(&g_pad_latch[p], 0);
@@ -510,9 +519,9 @@ static void fill(NpadState *s, uint32_t id, uint32_t style) {
 // The gate runs on the game's reading threads and must not block; the pointer is set once (an atomic store) and stays
 void (*_Atomic dm_pad_gate)(int slot, uint64_t *buttons, int32_t axes[4]);
 void dm_pad_raw(uint32_t *npad, uint64_t *buttons, int32_t axes[4]) {
-    uint32_t src = 1u | merged_players(); uint64_t b = atomic_load(&g_btn) | atomic_load(&g_sc_btn); int32_t a[4];
-    uint64_t k = atomic_load(&g_axes), c = atomic_load(&g_sc_axes);
-    for (int i = 0; i < 4; i++) a[i] = pick(ax(k, i), ax(c, i));
+    uint32_t src = 1u | merged_players(); uint64_t b = atomic_load(&g_btn) | atomic_load(&g_sc_btn) | atomic_load(&g_cp_btn); int32_t a[4];
+    uint64_t k = atomic_load(&g_axes), c = atomic_load(&g_sc_axes), cp = atomic_load(&g_cp_axes);
+    for (int i = 0; i < 4; i++) a[i] = pick(pick(ax(k, i), ax(c, i)), ax(cp, i));
     for (int p = 0; p < DM_PLAYERS; p++) if (src >> p & 1) { b |= atomic_load(&g_pad_btn[p]); uint64_t v = atomic_load(&g_pad_axes[p]); for (int i = 0; i < 4; i++) a[i] = pick(a[i], ax(v, i)); }
     b &= 0xffffull;
     if (a[0] < -STICK_THRESH) b |= 1u << 16;
@@ -536,12 +545,12 @@ void dm_pad_raw(uint32_t *npad, uint64_t *buttons, int32_t axes[4]) {
 // input source of this host reports them
 uint64_t dm_cheats_keys(void) {
     uint64_t b = 0; int32_t a[4] = {0};
-    b |= atomic_load(&g_btn);
+    b |= atomic_load(&g_btn) | atomic_load(&g_cp_btn);
     for (int p = 0; p < DM_PLAYERS; p++) {
         b |= atomic_load(&g_pad_btn[p]);
         uint64_t v = atomic_load(&g_pad_axes[p]); for (int i = 0; i < 4; i++) a[i] = pick(a[i], ax(v, i));
     }
-    uint64_t k = atomic_load(&g_axes); for (int i = 0; i < 4; i++) a[i] = pick(a[i], ax(k, i));
+    uint64_t k = atomic_load(&g_axes), cp = atomic_load(&g_cp_axes); for (int i = 0; i < 4; i++) a[i] = pick(pick(a[i], ax(k, i)), ax(cp, i));
     b &= 0xffffull;
     if (a[0] < -STICK_THRESH) b |= 1u << 16;
     if (a[1] > STICK_THRESH) b |= 1u << 17;

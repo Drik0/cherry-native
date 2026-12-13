@@ -339,7 +339,7 @@ public final class ModsSection {
         if (ModStore.needsBuild(mods)) { try { Variant v = variant(mods); built = v.stopTitle == null && v.problem == null; } catch (RuntimeException e) { built = false; } }
         for (ModStore.Mod m : mods) {
             boolean raw = dev.peanuts.ui.ModKitUi.convertible(a, titleId, m) != null;   // added as it is, made for another version of the game
-            body.addView(modRow(m, !importing, raw ? null : !m.hasCode() ? "Next start" : built && m.enabled ? "Built" : "Needs a build"), SectionUi.lp(0, 0));
+            body.addView(modRow(m, !importing, raw ? null : m.misplaced() ? "Not read" : !m.hasCode() ? "Next start" : built && m.enabled ? "Built" : "Needs a build"), SectionUi.lp(0, 0));
             View kit = dev.peanuts.ui.ModKitUi.row(a, (value, tap) -> icon(ui.setting("", "Mod kit", value, tap), "kit"), titleId, m, !importing, new dev.peanuts.ui.ModKitUi.Actions() {   // its mod kit, and What's new
                 @Override public void change(dev.peanuts.build.ModKits.Kit k) { changeKit(m, k); }
                 @Override public void convert(dev.peanuts.build.ModKits.Mod of) { askConvert(m, of, null); }
@@ -347,6 +347,9 @@ public final class ModsSection {
             });
             if (kit != null) body.addView(kit, SectionUi.lp(0, 0));
         }
+        View get = dev.peanuts.ui.ModCatalogUi.row(a, (value, tap) -> icon(ui.setting("", "Get mods", value, tap), "download"), titleId, gameName, game == null ? null : game.getPath(),
+                pack.getPath(), ModStore.gameDir(ModRuntime.modsRoot(home), titleId), importTitle == null && deleteTitle == null);   // the catalogue's mods for this game
+        if (get != null) body.addView(get, SectionUi.lp(0, 0));
         if (titleId.equals(importTitle)) body.addView(changeName == null ? ui.setting("📥", "Installing a mod", importText, null)
                 : icon(ui.setting("", changeName, importText, null), "kit"), SectionUi.lp(0, 0));
         if (deleting) body.addView(ui.setting("🗑", "Deleting " + deleteName, deleteText + " Install, the switches and Build with mods wait for it.", null), SectionUi.lp(0, 0));
@@ -585,6 +588,7 @@ public final class ModsSection {
         ModsSection s = startImport();
         if (s != null) ModImportUi.importZip(a, doc, ModRuntime.modsRoot(s.home), s.titleId, displayName, ModdedBuild.buildIds(s.pack), s.gameFiles(), ModsSection::importProgress, (ok, message) -> importDone(a, s, ok, message));
     }
+
 
     /** The section the pick was for, with its import marked as started; null when there is none (the app was started again while the picker showed) or another import runs */
     private static ModsSection startImport() {

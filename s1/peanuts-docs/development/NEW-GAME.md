@@ -15,7 +15,7 @@ Keep every game file and everything made from it outside the repository, beside 
 2. **Run the shader split by hand.** `build_ipa_from_nsp.py` writes the provisional profile and then stops at the first stage that needed the iPhone or Mac host (the IPA, Xcode project and Mac app stages are removed), before the split. Its `shader_map.tsv` is then a header only, and the pack has `0 of 0 MB` of shaders.
 3. **Make the pack from the `.nup`**, the file the device plays, not from the extracted dump folder.
 4. **Give the test app its own Keys and Firmware.** A test app is a separate app with its own data, and the release app's settings do not carry over. Without the firmware's shared fonts, some games crash at startup on a missing glyph (`CRASH sig=11 … x1=0x25a1`: U+25A1). Such a game goes into `FontGate.NEED_FONTS`.
-5. **Start the game from the Peanuts library**, not with an `am start` intent. The library's Play writes the game's env lines: `DM_SHARED_FONT` (the firmware fonts) and `PN_BUILD_ID` (the whole build ID that a companion's native module checks). Without them you get the fallback font, and the companion log says `native module rejected this game build` with a black second screen.
+5. **Start the game from the Peanuts library**, not with an `am start` intent. The library's Play writes `PN_BUILD_ID` (the whole build ID that a companion's native module checks) into the game's env lines. Without it the companion log says `native module rejected this game build` with a black second screen.
 6. **Never install a local build over the release app.** It is signed with another key, so Android refuses the update, and uninstalling the release deletes its saves. Build the test app under another id ([step 6](#6-a-test-app)).
 7. **Test on the system driver and on Turnip**, and say in the pull request what you did not test.
 
@@ -122,7 +122,7 @@ Then:
 - A key that makes the game work rather than better is a core problem. The ledger in `dm/tools/docs_patches.py` marks most of them
   `goal: host` (for example `core_preempt`). `gpu_timestamps segment` is the host's default, so a new profile needs no row for it. Keep the key in your profile
   for now, and open a "Core fix request" issue if none exists for it yet (ARCHITECTURE.md). `tex_flush_upload` and `tex_dirty_upload` are not
-  needed on Android: the replay's texture follow takes the textures they took for every game (`DM_VK_TEX_FOLLOW`); a profile may still set them.
+  needed on Android: the replay's texture follow takes the textures they took for every game (`DM_VK_TEX_FOLLOW`); a profile may still set them, and needs them when the GPU renders mips into such a texture that the CPU then reads or copies (the rule alone gives that texture no block-linear write-back: Tears of the Kingdom).
 
 ## 5. Pack
 

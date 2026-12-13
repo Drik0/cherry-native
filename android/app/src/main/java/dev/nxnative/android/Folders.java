@@ -113,6 +113,32 @@ final class Folders {
         return GameFile.saveGone(s, s != null && new File(s).isDirectory(), readable) ? new File(s) : null;
     }
 
+    /** PEANUTS: why the saves folder of Settings › Library cannot be used for this game now (AppStorage.saveFolderProblem), null when it can or the game has
+     *  a save folder of its own: the card says it before Play, as for a picked save folder that is gone */
+    static String savesFolderProblem(Context a, Game g) {
+        if (g == null || Prefs.folder(a, "save_" + g.titleId) != null) return null;
+        return AppStorage.saveFolderProblem(a, g.titleId);
+    }
+
+    /** PEANUTS: the saves folder out of reach (savesFolderProblem): try again once it is back; for a game whose own folder in it is gone, the app's own copy
+     *  (or a new save) put there instead, the player's choice */
+    static void savesFolderDialog(MainActivity a, Game g, String why) {
+        String root = dev.peanuts.PeanutsPrefs.saveDir(a);
+        if (DefaultSaves.unreachable(a, root) != null) {
+            Ui.explain(a, "Saves folder out of reach", why, root).setPositiveButton(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_try_again), (x, w) -> a.refresh()).setNegativeButton(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.common_cancel), null).show();
+            return;
+        }
+        File app = AppStorage.appSave(a, g.titleId);
+        boolean has = SavesFolder.holds(app);
+        String more = has ? "Or play the app's own copy, saved " + DefaultSaves.when(SaveCompare.newest(app)) + ", from before the saves folder was set or last "
+                + "turned off: it is copied into the saves folder, and the game plays it from there. The copy in the app stays as it is."
+                : "Or start a new save there: the game starts with no save.";
+        Ui.explain(a, "Game's save folder gone", why + "\n\n" + more, root)
+                .setPositiveButton(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_try_again), (x, w) -> a.refresh())
+                .setNeutralButton(has ? "Use the app's copy" : "Start a new save", (x, w) -> DefaultSaves.refill(a, g.titleId, a::refresh))
+                .setNegativeButton(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.common_cancel), null).show();
+    }
+
     /** The picked save folder that is gone: the app's own save from now on (the picked one is forgotten), or the folder picker */
     static void saveGoneDialog(MainActivity a, Game g, File gone) {
         Ui.explain(a, Tx.s(R.string.prepare_save_folder_gone), GameFile.saveGoneText(gone.getName()), gone.getPath())
@@ -169,7 +195,12 @@ final class Folders {
     static String saveState(Context a, Game g, File save) {
         File app = AppStorage.save(a, g.titleId);
         if (!SaveStore.same(save, app)) return Tx.s(R.string.prepare_save_default_earlier, app.toString());
+        if (!SaveStore.same(app, AppStorage.appSave(a, g.titleId)))   // PEANUTS: Settings › Library › Saves folder (DefaultSaves)
+            return " (default: in the saves folder set in Settings › Library)";
         String from = Prefs.migratedFrom(a, g.titleId);
+        if (dev.peanuts.PeanutsPrefs.saveDir(a) != null)
+            return " (default: in the app's storage. A saves folder is set in Settings › Library, but this game's save stays here until it is copied there: "
+                    + "Settings › Library › Saves folder › Pick another, and pick the same folder, copies it.)";
         return Tx.s(from != null ? R.string.prepare_save_default_in_app_copied : R.string.prepare_save_default_in_app, from) + (SaveUi.exports(a, g) ? " " + Tx.s(R.string.prepare_backup_makes_zip)
                 : " " + Tx.s(R.string.prepare_backup_puts_copies, SaveUi.backups(g).toString()));
     }

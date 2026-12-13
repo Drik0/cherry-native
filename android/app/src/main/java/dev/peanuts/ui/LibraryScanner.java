@@ -34,7 +34,7 @@ import java.util.regex.Pattern;
  * (a version with exefs/main in a layout upstream's DumpLayout reads; mods left out: LibraryWalk), grouped by the base game's title ID, with a status per title.
  * <p>
  * An NSP/XCI's titles come from the importer's probe (ImporterPort.probe: title id, application id, kind, version, name), kept in files/library-cache.json by
- * path+size+mtime so a scan reads each file once; without the importer the title ID is taken from a [16 hex digits] in the file name (common dump naming) and the kind
+ * path+size+mtime+cache version so a scan reads each file once; without the importer the title ID is taken from a [16 hex digits] in the file name (common dump naming) and the kind
  * from its low bits (…000 base, …800 update, else DLC). A .nup's packages come from upstream's Nup reader, a dump's title ID from its main.npdm (Pack.titleIdOf), its
  * updates from updates/&lt;version&gt;. Updates and DLC are listed under the base they name (the probe's application id; for an update without one, the title ID with
  * bit 11 cleared; for a DLC, the title ID minus 0x1000 with its low 12 bits cleared).
@@ -59,6 +59,7 @@ final class LibraryScanner {
      *  the one the shipped shader tables were made for (expect a slower first build: a full shader scan); RECOMMENDED: the version Build is tuned for;
      *  UNKNOWN: no profile, or the reflective read of its builds failed (never blocks Build; the sheet just has nothing extra to say) */
     enum VersionState { NOT_IN_APP, FILE_GONE, UNSUPPORTED, SUPPORTED_OTHER, RECOMMENDED, UNKNOWN }
+    private static final String PROBE_CACHE_VER = "|v2";   // bump when probe output changes so older cached entries re-probe once after an update
     private static final Pattern HEX16 = Pattern.compile("(?<![0-9A-Fa-f])([0-9A-Fa-f]{16})(?![0-9A-Fa-f])");
     private static final Set<String> EXT = new HashSet<>(Arrays.asList(".nsp", ".xci", ".nsz", ".xcz", ".nup"));   // .nsz / .xcz: compressed with nsz (issue #149)
 
@@ -218,7 +219,8 @@ final class LibraryScanner {
     /** The pack for a title: upstream's list when it has the game ready, else a pack.tsv in <home>/<ID>-work/<any>/ or <home's parent>/<ID>-work/<any>/, else the build folder's own pack when it is complete */
     private File packOf(Title t, List<Upstream.Entry> list) {
         if (t.launch == null) return null;
-        for (Upstream.Entry e : list) if (e.ready && samePath(e.gameDir, t.launch.getPath())) return new File(e.packDir);
+        for (Upstream.Entry e : list)
+            if (e.ready && samePath(e.gameDir, t.launch.getPath()) && !Upstream.otherProgram(e.titleId, t.titleId, e.gameDir)) return new File(e.packDir);   // not another game's of a collection's .nup
         for (File h : new File[] {t.home, t.home == null ? null : t.home.getParentFile()}) {
             if (h == null) continue;
             File[] kids = new File(h, t.titleId + "-work").listFiles(File::isDirectory);
@@ -375,6 +377,17 @@ final class LibraryScanner {
         }
     }
 
+    /** Program n &gt; 0's title ID of application app for a base or update package of a .nup (its title ID's low nibble, as Nup.Pkg.program), else null */
+    private static String member(String app, Upstream.NupPkg p) {
+        if (p.kind != BASE && p.kind != UPDATE) return null;
+        try {
+            long a = Long.parseUnsignedLong(app, 16), t = Long.parseUnsignedLong(p.titleId, 16);
+            int n = (int) (t & 0xF);
+            if (n == 0 || (t & ~0x80FL) != (a & ~0x80FL)) return null;
+            return String.format(Locale.ROOT, "%016X", (a & ~0xFL) + n);
+        } catch (NumberFormatException e) { return null; }
+    }
+
     /** The titles in a file: a .nup's packages, or an NSP/XCI's probe (cached), or its name's title ID */
     List<Source> probe(File f) {
         String l = f.getName().toLowerCase(Locale.ROOT);
@@ -383,15 +396,25 @@ final class LibraryScanner {
             String app = Upstream.titleIdOf(f);
             boolean hasBase = false;
             long standaloneVersion = -1;
-            for (Upstream.NupPkg p : Upstream.nupPackages(f)) {
-                if (p.kind == BASE) {
-                    hasBase = true;
-                    if (app == null) app = p.titleId;
-                }
+            List<Upstream.NupPkg> pkgs = Upstream.nupPackages(f);
+            Map<String, Long> memberStandalone = new LinkedHashMap<>();   // a collection game whose .nup has only a standalone update of it: its version
+            for (Upstream.NupPkg p : pkgs) if (p.kind == BASE && app == null) app = p.titleId;
+            Map<String, String> profiles = app != null && !Upstream.profiles().containsKey(app) ? Upstream.profiles() : null;   // a collection: program 0 has no profile
+            for (Upstream.NupPkg p : pkgs) {
+                if (p.kind == BASE) hasBase = true;
                 // NUP update flag 1 identifies a complete snapshot that does not need the base.
                 if (p.kind == UPDATE && (p.flags & 1) != 0) standaloneVersion = Math.max(standaloneVersion, p.version);
-                out.add(new Source(f, p.kind, p.titleId, app != null ? app : baseOf(p.titleId, p.kind), p.version, "", ""));
+                String owner = app != null ? app : baseOf(p.titleId, p.kind);
+                String member = profiles == null ? null : member(app, p);
+                if (member != null && profiles.containsKey(member)) owner = member;   // a game of the collection: a title of its own, played from this .nup (Pack.nupMembers)
+                out.add(new Source(f, p.kind, member != null && profiles.containsKey(member) && p.kind == BASE ? member : p.titleId, owner, p.version, "", ""));
+                // an update that holds its whole program (flag 1) stands for that game's base, as for one application below: the importer keeps no base then
+                if (member != null && profiles.containsKey(member) && p.kind == UPDATE && (p.flags & 1) != 0) memberStandalone.merge(member, p.version, Math::max);
             }
+            for (Map.Entry<String, Long> m : memberStandalone.entrySet())
+                if (out.stream().noneMatch(x -> x.kind == BASE && x.appId.equals(m.getKey()))) { out.add(new Source(f, BASE, m.getKey(), m.getKey(), m.getValue(), "", "")); hasBase = true; }
+            final String menu = app;   // a collection whose games have cards: its menu (program 0, no profile) gets none
+            if (profiles != null && out.stream().anyMatch(x -> x.kind == BASE && !x.appId.equals(menu))) out.removeIf(x -> x.appId.equals(menu));
             if (app != null && !hasBase && standaloneVersion >= 0) {
                 out.add(new Source(f, BASE, app, app, standaloneVersion, "", ""));
             } else if (out.isEmpty() && app != null) {
@@ -399,7 +422,7 @@ final class LibraryScanner {
             }
             return out;
         }
-        String key = f.getPath() + "|" + f.length() + "|" + f.lastModified();
+        String key = f.getPath() + "|" + f.length() + "|" + f.lastModified() + PROBE_CACHE_VER;
         JSONArray a = cache.get(key);
         if (a == null && importer.available() && ImporterPort.ensureKeys(ctx)) {
             String json = importer.probe(f.getPath());
@@ -429,7 +452,39 @@ final class LibraryScanner {
                 out.add(new Source(f, kind, id, baseOf(id, kind), 0, "", ""));
             }
         }
+        collection(out);
         return out;
+    }
+
+    /**
+     * An NSP/XCI of a collection (its application has no profile, programs n &gt; 0 of it have one, as Pack.nupMembers reads a .nup): its base, updates and
+     * add-ons become each game's, so each game is a title of its own with them (an update or add-on in a file of its own too). The probe names the
+     * application only; a Build of a game imports the whole application into one .nup (BuildService.importId) and builds its own program from it
+     */
+    private static void collection(List<Source> out) {
+        Map<String, String> profiles = Upstream.profiles();
+        Set<String> apps = new HashSet<>();
+        for (Source s : out) if (s.appId.startsWith("01") && !profiles.containsKey(s.appId)) apps.add(s.appId);   // a Switch 1 application's, as BuildService.importId (Upstream.collectionApp)
+        for (String app : apps) {
+            List<String> games = new ArrayList<>();
+            try {
+                long a = Long.parseUnsignedLong(app, 16) & ~0xFL;
+                for (int n = 1; n < 16; n++) { String id = String.format(Locale.ROOT, "%016X", a + n); if (profiles.containsKey(id)) games.add(id); }
+            } catch (NumberFormatException e) { continue; }
+            if (games.isEmpty()) continue;
+            List<Source> add = new ArrayList<>();
+            for (java.util.Iterator<Source> it = out.iterator(); it.hasNext(); ) {
+                Source s = it.next();
+                if (!s.appId.equals(app)) continue;
+                it.remove();
+                for (String g : games) {
+                    Source m = new Source(s.file, s.kind, s.kind == BASE ? g : s.titleId, g, s.version, s.kind == DLC ? s.name : "", s.publisher);   // a base's or update's name is the collection's: the card takes the game's (its profile's)
+                    m.size = s.size; m.unpack = s.unpack; m.check = s.check;
+                    add.add(m);
+                }
+            }
+            out.addAll(add);
+        }
     }
 
     /** The base title ID an update or DLC belongs to, from its own ID: an update clears bit 11; a DLC is base + 0x1000 + n */
@@ -571,7 +626,12 @@ final class LibraryScanner {
         if (!f.isFile()) return;
         try {
             JSONObject o = new JSONObject(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
-            for (java.util.Iterator<String> it = o.keys(); it.hasNext(); ) { String k = it.next(); JSONArray a = o.optJSONArray(k); if (a != null) cache.put(k, a); }
+            for (java.util.Iterator<String> it = o.keys(); it.hasNext(); ) {
+                String k = it.next();
+                if (!k.endsWith(PROBE_CACHE_VER)) { cacheDirty = true; continue; }
+                JSONArray a = o.optJSONArray(k);
+                if (a != null) cache.put(k, a);
+            }
         } catch (Exception e) { Log.w("peanuts", "library cache: " + e); }
     }
 

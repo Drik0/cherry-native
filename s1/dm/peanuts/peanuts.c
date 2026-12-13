@@ -599,8 +599,9 @@ static uint8_t *rt_mem_pointer(void *u, uint64_t addr, size_t len) {
     if (plat_mem_read(addr, &b, 1) || plat_mem_read(addr + len - 1, &b, 1)) return NULL;   // both ends read: the guest block is contiguous between
     return (uint8_t *)(uintptr_t)addr;
 }
-// The companion's virtual pad: the host's keyboard/touch/scripted source (dm_input_set), ORed with player 1's real controller by the HID service — the same semantics as
-// Eden Duo's virtual gamepad. The runtime's button ids are nn::hid::NpadButton bit order (dm_input.h), sticks -1..1 → ±DM_STICK_MAX
+// The companion's virtual pad: player 1's own source in the HID service (dm_companion_pad_set), ORed with the on-screen controls (dm_input_set) and player 1's real
+// controller — the same semantics as Eden Duo's virtual gamepad. Never dm_input_set: that is the on-screen controls' whole state, and writing it here let go of a
+// button the player held on them. The runtime's button ids are nn::hid::NpadButton bit order (dm_input.h), sticks -1..1 → ±DM_STICK_MAX
 #include "../host/dm_input.h"
 static uint64_t g_vpad_btn; static int32_t g_vpad[4];
 static pthread_mutex_t g_vpad_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -608,14 +609,14 @@ static void rt_pad_button(void *u, size_t player, int button, int pressed) {
     (void)u; if (player != 0 || button < 0 || button > 15) return;
     pthread_mutex_lock(&g_vpad_mu);
     if (pressed) g_vpad_btn |= 1ull << button; else g_vpad_btn &= ~(1ull << button);
-    dm_input_set(g_vpad_btn, g_vpad[0], g_vpad[1], g_vpad[2], g_vpad[3]);
+    dm_companion_pad_set(g_vpad_btn, g_vpad[0], g_vpad[1], g_vpad[2], g_vpad[3]);
     pthread_mutex_unlock(&g_vpad_mu);
 }
 static void rt_pad_stick(void *u, size_t player, int stick, float x, float y) {
     (void)u; if (player != 0 || stick < 0 || stick > 1) return;
     pthread_mutex_lock(&g_vpad_mu);
     g_vpad[stick * 2] = (int32_t)(x * DM_STICK_MAX); g_vpad[stick * 2 + 1] = (int32_t)(y * DM_STICK_MAX);
-    dm_input_set(g_vpad_btn, g_vpad[0], g_vpad[1], g_vpad[2], g_vpad[3]);
+    dm_companion_pad_set(g_vpad_btn, g_vpad[0], g_vpad[1], g_vpad[2], g_vpad[3]);
     pthread_mutex_unlock(&g_vpad_mu);
 }
 
@@ -759,7 +760,7 @@ static int rt_guest_stopped_in(void *u, uint64_t lo, uint64_t hi) { (void)u; ret
 // controller focus mode is on, the game gets a neutral pad and the companion moves its focus with the buttons instead. Runs on the game's reading threads: atomics only
 static void rt_pad_gate(int slot, uint64_t *buttons, int32_t axes[4]) { pn_rt_pad_gate(slot, buttons, axes); }
 // Read by the runtime whenever it asks, not sampled once before the tick: what the companion itself pressed or released for the game earlier in the same tick
-// (rt_pad_button, dm_input_set) is in the answer, so its own release is not read back as a button still held
+// (rt_pad_button, dm_companion_pad_set) is in the answer, so its own release is not read back as a button still held
 static void rt_pad_read(void *u, uint32_t *npad, uint64_t *buttons, int32_t axes[4]) { (void)u; dm_pad_raw(npad, buttons, axes); }
 
 // ---- whether the page is shown, and the game's pause ----

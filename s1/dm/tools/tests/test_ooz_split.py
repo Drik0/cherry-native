@@ -170,6 +170,10 @@ class Fallback(Env):
     def test_an_interrupt_is_not_a_fallback(self):
         with self.assertRaises(KeyboardInterrupt): self.run_main([KeyboardInterrupt()])
 
+    def test_memory_error_is_not_a_fallback(self):
+        with self.assertRaises(MemoryError): self.run_main([MemoryError('oom')])
+        self.assertFalse((self.tmp / 'reuse/ooz.refused').exists())
+
     def test_ooz_not_used_no_rerun(self):
         calls, saved = self.run_main(['plain'], used=False, differs=lambda out: 'differs')
         self.assertEqual(len(calls), 1); self.assertEqual(saved, ['plain'])

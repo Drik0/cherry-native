@@ -502,6 +502,28 @@ static void t_script_hold(void) {
     CHECK(lx_of(0) == -0x7000, "the scripted stick wins over controller drift");
     CHECK(atomic_load(&g_shake_on), "controller updates do not stop a scripted shake");
 }
+// A held on the on-screen controls (dm_input_set, one touch-down and no further touch event) stays held in every read for 10 s of reads (600 at 60 a second) while the companion's
+// virtual pad publishes its own whole state each second (a stick back to the centre, a button let go): its path is its own, ORed in, and never writes over the touch path
+// (the 0.2.1 report: MK8D with A held on the on-screen controls, the game let go of A after a few seconds while the controls still drew it held)
+static void t_touch_hold_companion(void) {
+    g_mode = 1; dm_pad_players(1);
+    dm_input_set(0, 0, 0, 0, 0); dm_pad_set(0, 0, 0, 0, 0); dm_companion_pad_set(0, 0, 0, 0, 0); buttons_of(0, STYLE_FULLKEY);
+    dm_input_set(DM_BTN_A, 0, 0, 0, 0);   // the touch-down on A; nothing more from the touch path
+    int held = 0;
+    for (int read = 0; read < 600; read++) {
+        if (read % 60 == 30) dm_companion_pad_set(0, read % 120 == 30 ? 0x2000 : 0, 0, 0, 0);   // the companion's stick, then back to the centre
+        if (read % 60 == 45) { dm_companion_pad_set(DM_BTN_X, 0, 0, 0, 0); dm_companion_pad_set(0, 0, 0, 0, 0); }   // a companion button pressed and let go
+        held += (buttons_of(0, STYLE_FULLKEY) & DM_BTN_A) != 0;
+    }
+    CHECK(held == 600, "A held on the on-screen controls stays held in every read for 10 s while the companion publishes its pad");
+    dm_companion_pad_set(DM_BTN_B, 0x3000, 0, 0, 0);
+    CHECK(buttons_of(0, STYLE_FULLKEY) == (DM_BTN_A | DM_BTN_B) && lx_of(0) == 0x3000, "the companion's button and stick are ORed with the on-screen controls'");
+    dm_companion_pad_set(0, 0, 0, 0, 0); dm_input_set(0, 0, 0, 0, 0); buttons_of(0, STYLE_FULLKEY);
+    CHECK(buttons_of(0, STYLE_FULLKEY) == 0, "both let go: nothing held");
+    dm_companion_pad_set(DM_BTN_Y, 0, 0, 0, 0); dm_companion_pad_set(0, 0, 0, 0, 0);
+    CHECK(buttons_of(0, STYLE_FULLKEY) == DM_BTN_Y && buttons_of(0, STYLE_FULLKEY) == 0, "a short companion press is latched until the game reads, once");
+    g_mode = 0; dm_pad_players(3);
+}
 static void t_script(void) {
     g_mode = 1; dm_pad_players(1);
     dm_pad_set(0, 0, 0, 0, 0); buttons_of(0, STYLE_FULLKEY);
@@ -746,6 +768,7 @@ int main(void) {
     t_slots();
     t_npads();
     t_script();
+    t_touch_hold_companion();
     t_vibration();
     t_rumble_log();
     t_motion_threads();

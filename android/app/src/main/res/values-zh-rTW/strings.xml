@@ -710,6 +710,8 @@
     </string-array>
     <string-array name="arr_rotation">
         <item>橫屏</item>
+        <item>橫向（固定）</item>
+        <item>反向橫向（固定）</item>
         <item>自動</item>
     </string-array>
     <string-array name="arr_display">

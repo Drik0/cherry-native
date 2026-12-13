@@ -307,10 +307,15 @@ public final class PackService extends Service {
                 ApplicationExitInfo exit = ExitWatch.exitInfo(this, android.app.Application.getProcessName(), j.packPid(), j.updated());   // PEANUTS
                 int reason = exit == null ? ExitNotice.NONE : exit.getReason();
                 int status = exit == null ? 0 : exit.getStatus();
-                boolean reduce = ExitNotice.reducePackWorkers(reason, status, (android.os.Build.VERSION.SDK_INT >= 30 && ActivityManager.isLowMemoryKillReportSupported()));
+                String abort = null;
+                if (exit != null && reason == ExitNotice.CRASH_NATIVE) {
+                    try { abort = dev.peanuts.build.BuildWatch.abortMessage(exit.getTraceInputStream(), 32 << 20); } catch (IOException ignored) {}
+                }
+                boolean reduce = ExitNotice.reducePackWorkers(reason, status, (android.os.Build.VERSION.SDK_INT >= 30 && ActivityManager.isLowMemoryKillReportSupported()), abort);
                 if (reduce) j.memLevelUp();
                 String detail = exit == null ? "Android has no matching exit record"
-                        : dev.peanuts.build.BuildLogBundle.reason(reason) + ", status " + status + ", " + exit.getRss() / 1024 + " MB resident";
+                        : dev.peanuts.build.BuildLogBundle.reason(reason) + ", status " + status + ", " + exit.getRss() / 1024 + " MB resident"
+                        + (abort == null ? "" : ", abort message: " + abort.replace('\n', ' '));   // a crash that steps the workers down stays visible in the log
                 stepLog(j, "the build process ended (" + detail + "); resuming with " + (reduce ? "fewer" : "the same")
                         + " workers (level " + j.memLevel() + "; " + memLine() + ")");
             }
@@ -540,6 +545,10 @@ public final class PackService extends Service {
                 if (fail != null) {
                     j.stepState(s, "pending");
                     stepLog(j, "failed: " + fail);
+                    if (fail.contains("MemoryError") || fail.contains("Killed") || fail.contains("exit code -9") || fail.contains("out of memory")) {   // Peanuts 0.2.1: a memory stop (Cherry's PrepareText has no error ids)
+                        j.memLevelUp();
+                        stepLog(j, "memory/kill stop: next retry will use fewer workers (level " + j.memLevel() + ")");
+                    }
                     j.fail(failure != null ? failure : new PrepareText.Failure(Job.STEP_TEXT[i] + " stopped. " + PrepareText.RETRY_SHARE, PrepareText.capital(fail) + ".", PrepareText.FIX_RETRY));   // the step's own words for Details (PEANUTS: build text in the player's words (0.1.8))
                     if (PrepareText.FIX_UPDATE.equals(j.fix())) j.failApk(Job.installed(this));   // this install cannot do it; another one may
                     save(j, true);
@@ -574,6 +583,10 @@ public final class PackService extends Service {
                 j.state("paused", stopReason, null);
                 stepLog(j, "paused: " + stopReason + " (" + Job.reasonText(stopReason) + ")");
             }
+            save(j, true);
+        } catch (dev.peanuts.build.BuildListener.Failure e) {   // PEANUTS: a build kit that is not on the phone and cannot be downloaded now (Kits.fetch): its own words, with Retry
+            stepLog(j, "not started: " + e.getMessage());
+            j.fail(new PrepareText.Failure(e.getMessage(), "", PrepareText.FIX_RETRY));
             save(j, true);
         } catch (Exception e) {
             Log.e(TAG, "job", e);
@@ -1165,11 +1178,27 @@ public final class PackService extends Service {
         return out;
     }
 
+    /**
+     * 349: nxnative's newer profiles carry no shader tables (its .gitignore: shader_map.tsv and the others are made from each dump by shader_split.py). The split
+     * of such a profile scans every file (shader_split.py: "the profile has no map"), and its tables are then the profile's: copied into the app's copy of the
+     * profile, so the comparison, vk_android_build.py and shader_reuse.py read them as they read a committed map. A profile with its own map is left as it is
+     */
+    static boolean adoptSplitTables(File profile, File split) throws IOException {
+        if (new File(profile, "shader_map.tsv").isFile() || !new File(split, "shader_map.tsv").isFile()) return false;
+        for (String t : new String[] {"shader_map.tsv", "shader_facts.tsv", "shader_pairs.tsv", "pso_pairs.tsv"}) {
+            File from = new File(split, t);
+            if (from.isFile()) Files.copy(from.toPath(), new File(profile, t).toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        }
+        Log.i(TAG, "shaders: the profile " + profile.getName() + " has no shader tables; this dump's split tables are taken as its own");
+        return true;
+    }
+
     private String splitMatchesProfile(Job j, File split) {
         if (engine.simulated()) return null;
         File have = new File(split, "shader_map.tsv");
         try {
             File want = new File(PackNative.repo(), "dm/games/" + j.titleId() + "/shader_map.tsv");
+            adoptSplitTables(want.getParentFile(), split);
             if ("0400A3A01EE4C000".equals(j.titleId()) && j.version() == 0 && !j.tryAnyway()
                     && SelectedShaderMap.matches(want, have, selection(j))) return null;
             if (ShaderLibs.sameMap(want, have)) return null;   // row by row: the comment lines are the split tool's wording, which changed (ShaderLibs.tableRows)

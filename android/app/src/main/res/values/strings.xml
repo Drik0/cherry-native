@@ -760,6 +760,8 @@
     </string-array>
     <string-array name="arr_rotation">
         <item>Landscape</item>
+        <item>Landscape (fixed)</item>
+        <item>Reverse landscape (fixed)</item>
         <item>Automatic</item>
     </string-array>
     <string-array name="arr_display">
@@ -1044,6 +1046,10 @@
 
     <!-- found by the whole-file sweep -->
     <string name="home_landscape_the_game_window_stays">Landscape: the game window stays horizontal on a phone</string>
+    <string name="home_rotation_fixed">Landscape (fixed): the game window keeps one landscape side and never flips</string>
+    <string name="home_rotation_reverse">Reverse landscape (fixed): the game window keeps the other landscape side and never flips</string>
+    <string name="ui021_saves_folder">Saves folder</string>
+    <string name="ui021_not_read">Not read</string>
     <string name="home_automatic_the_game_follows_the">Automatic: the game follows the phone\'s rotation, portrait too</string>
     <string name="home_auto_hidden_while_a_controller">Auto: hidden while a controller is connected</string>
     <string name="home_default">Default</string>
@@ -1701,4 +1707,35 @@
     <string name="panel_fps_restart">Saved: %1$s applies when you restart the game</string>
     <string name="ui_space_build_q">Not enough space?</string>
     <string name="ui_space_build_note">Prepare can run out of space part way and stop. Free some space first, or prepare anyway: the estimate is rough.</string>
-    <string name="ui_space_build_anyway">Prepare anyway</string></resources>
+    <string name="ui_space_build_anyway">Prepare anyway</string>    <string name="ui349_copying_the_save">Copying the save</string>
+    <string name="ui349_the_save_was_not_copied">"The save was not copied: "</string>
+    <string name="ui349_copying_the_saves">Copying the saves</string>
+    <string name="ui349_keep_the_one_played_until_now">Keep the one played until now</string>
+    <string name="ui349_keep_the_one_there">Keep the one there</string>
+    <string name="ui349_keep_the_newer_one">Keep the newer one</string>
+    <string name="ui349_keep_the_older_one">Keep the older one</string>
+    <string name="ui349_copying_the_saves_you_chose">Copying the saves you chose</string>
+    <string name="ui349_on_or_off_is_kept_for_this_game_the_othe">On or off is kept for this game. The other choices count for every game.</string>
+    <string name="ui349_fix_the_saves_folder">Fix the saves folder</string>
+    <string name="ui349_layout_to_edit">Layout to edit</string>
+    <string name="ui349_save_as">Save as…</string>
+    <string name="ui349_save_this_game_s_layout_as">Save this game\'s layout as</string>
+    <string name="ui349_color">"Color: "</string>
+    <string name="ui349_color_2">Color</string>
+    <string name="ui349_editor_background">Editor background</string>
+    <string name="ui349_what_the_layout_editor_and_the_preview_s">What the layout editor and the preview show where the game\'s picture goes. A game\'s last picture is kept on your phone when you leave the game.</string>
+    <string name="ui349_not_a_picture">Not a picture</string>
+    <string name="ui349_nothing_was_changed_pick_a_picture_for_e">Nothing was changed. Pick a picture, for example a screenshot.</string>
+    <string name="ui349_a_skin_changes_how_the_controls_look_whe">A skin changes how the controls look. Where they are, their size and what they press stay.</string>
+    <string name="ui349_replace">"Replace "</string>
+    <string name="ui349_the_skin">"The skin "</string>
+    <string name="ui349_the_skin_was_not_imported">The skin was not imported</string>
+    <string name="ui349_turn_off_anyway">Turn off anyway</string>
+    <string name="ui349_tested_in_peanuts_native">Tested in Peanuts Native</string>
+    <string name="ui349_get">Get</string>
+    <string name="ui349_installed">Installed</string>
+    <string name="ui349_it_was_made_for_another_version_of">"It was made for another version of "</string>
+    <string name="ui349_open_the_download_page">Open the download page</string>
+    <string name="ui349_no_browser">No browser</string>
+    <string name="ui349_no_app_here_opens_web_pages_open">"No app here opens web pages. Open "</string>
+</resources>

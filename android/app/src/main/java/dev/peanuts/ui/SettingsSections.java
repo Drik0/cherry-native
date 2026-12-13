@@ -77,7 +77,7 @@ public final class SettingsSections {
                         g("defb_grp_folders", "Folders", s1("pn_game_folder", "Game folder", "folder"), s1("pn_update_folder", "Update folder", "update"), s1("pn_dlc_folder", "DLC folder", "dlc"),
                                 s1("pn_build_folders", "Build folders", "build"), s1("pn_rescan", "Rescan", "search"),
                                 // 296: the 0.1.11 Library rows (Switch 1 library)
-                                s1("ui296_update_and_dlc_folder", "Update and DLC folder", "addons"), s1("ui296_build_folder", "Build folder", "folder-build"),
+                                s1("ui296_update_and_dlc_folder", "Update and DLC folder", "addons"), s1("ui296_build_folder", "Build folder", "folder-build"), s1("ui021_saves_folder", "Saves folder", "folder-saves"),
                                 s1("ui296_frontend_pictures", "Frontend pictures", "picture"), s1("ui296_frontend_folder", "Frontend folder", "external"), s1("ui_add_folder_2", "Add folder", "add"),
                                 s1("ui_load_nsp_xci_directly", "Load NSP / XCI directly", "download")),
                         g("ui296_grp_builds", "Builds", s1("ui_only_while_charging", "Only while charging", "battery"), s1("ui_overnight", "Overnight", "sleep"),
@@ -197,7 +197,7 @@ public final class SettingsSections {
 
     /** The rows whose icon shows what they are set to now: the row's resource, then pairs of how its value line starts and the icon for it */
     static final String[][] BY_VALUE = {
-            {"common_screen_rotation", "Automatic", "screen-rotate", "Landscape", "screen-landscape"},
+            {"common_screen_rotation", "Automatic", "screen-rotate", "Landscape", "screen-landscape", "Reverse", "screen-landscape-reverse"},   // Peanuts 0.2.1: the reverse fixed side
             {"settings_keep_the_screen_on_while", "on", "awake", "off", "sleep"}};
 
     public static boolean followsValue(String res) {

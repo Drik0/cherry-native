@@ -710,6 +710,8 @@
     </string-array>
     <string-array name="arr_rotation">
         <item>가로</item>
+        <item>가로 (고정)</item>
+        <item>반대 가로 (고정)</item>
         <item>자동</item>
     </string-array>
     <string-array name="arr_display">

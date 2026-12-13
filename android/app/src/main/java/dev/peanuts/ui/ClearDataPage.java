@@ -54,7 +54,9 @@ public final class ClearDataPage extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         PUi.add(box, PUi.body(this, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_this_deletes_what_only_this_app_holds)), 0);
-        PUi.add(box, PUi.body(this, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_your_saves) + size(saves) + "."), 10);
+        String folder = dev.peanuts.PeanutsPrefs.saveDir(this);   // Settings › Library › Saves folder: outside the app's storage, so a clear leaves it
+        PUi.add(box, PUi.body(this, folder == null ? dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_your_saves) + size(saves) + "." : "The saves in the app's storage, " + size(saves) + ". Your saves folder "
+                + folder + " stays: set it again in Settings › Library afterwards, and your games play their saves from it again."), 10);
         PUi.add(box, PUi.body(this, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_their_backups) + size(backups) + "."), 4);
         PUi.add(box, PUi.body(this, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_the_builds_in_the_app_s_storage) + size(builds) + ". Every game builds again."), 4);
         PUi.add(box, PUi.body(this, dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_your_keys_firmware_gpu_drivers_and_settings)), 4);

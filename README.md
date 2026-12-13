@@ -49,7 +49,7 @@ Pick the APK that matches your phone's **Android version** and **GPU**. All thre
 | RAM | 8 GB+ for Switch 1, 12 GB+ for Switch 2 | 3 to 6 GB | 8 GB+ for Switch 1, 12 GB+ for Switch 2 |
 | Switch 1 games | Yes | Yes | Yes, with the engine made for Mali GPUs |
 | Switch 2 games | Yes (Asterwake engine) | No | Yes, experimental (Asterwake engine with Mali shadow buffers) |
-| GPU drivers included | Turnip 944ddb8 | Turnip Autotuner and Turnip 944ddb8 (Adreno 610 and up) | The phone's own driver |
+| GPU drivers included | Turnip 944ddb8 | Turnip Autotuner and Turnip 944ddb8 (Adreno 610 and up) | The phone's own driver; PanVK drivers can be downloaded in the app |
 | RAM defaults | The game's profile | RAM saver on, smaller image blocks, softer textures | RAM saver on, smaller image blocks |
 | Recommended for | Recent Snapdragon phones and handhelds (e.g. AYN Thor, Snapdragon 8 Gen 2 / 8 Elite, Poco F5) | Old or low-RAM Snapdragon phones (e.g. Redmi Note 8) | Phones with a Mali or Immortalis GPU |
 
@@ -69,6 +69,11 @@ Free storage: a game needs room for its shaders and pack, about 1.3× the size o
 - For Switch 1 games, the keys and firmware dumped from your own console.
 
 ## Supported games
+
+- **Switch 1:** every game in the list below is supported, 202 games, all from our library (Peanuts Native's profiles plus our own fixes).
+- **Switch 2:** the games under *Switch 2* are supported and tested on Android phones.
+- **Switch 2, experimental:** more Switch 2 games are in the app but have only been tested on the Mac so far. They are listed under
+  [*Switch 2, experimental*](#switch-2-experimental-profiles-from-nxnative-tested-only-on-the-mac): try them, but no promise that they work yet.
 
 ### Switch 2 (from Banana Native)
 
@@ -92,12 +97,51 @@ Free storage: a game needs room for its shaders and pack, about 1.3× the size o
 | The Duskbloods Network Test (not playable yet) | `0400D1D02399A000` | v0 |
 | Splatoon Raiders (not playable yet) | `0400380020056000` | update 65536 |
 
-### Switch 1 (from Peanuts Native 0.2.0, 198 games)
+### Switch 2, experimental (profiles from nxnative, tested only on the Mac)
+
+These games are in the APK, but nobody has tested them on Android yet. Their profiles come from [nxnative](https://github.com/seedds/nxnative), where they were brought up on the Mac. They may not boot, may crash, or may need more RAM than your phone has (several reserve the Switch 2's 9 GB memory pool). No promise that they work: reports of what happens on your device are welcome.
+
+| Game | Title ID | Version |
+|---|---|---|
+| Red Dead Redemption: Nintendo Switch 2 Edition | `040000B0196AA000` | v458752 |
+| Kunitsu-Gami: Path of the Goddess | `04000470212CE000` | v0 (4.1.0) |
+| Resident Evil 7 Biohazard Gold Edition | `0400101024F7A000` | v0 |
+| The Witcher 3: Wild Hunt — Nintendo Switch 2 Edition | `040012F028BC2000` | v0 (5.01) |
+| Hollow Knight: Silksong – Nintendo Switch 2 Edition | `040013C00E930000` | v0 (1.0.30000) |
+| Mario Kart 8 Deluxe | `0400152000022000` | v0 (4.0.1) |
+| DELTARUNE | `0400303021AAC000` | v655360 |
+| Stellar Blade Complete Edition | `0400341027E14000` | v0 (1.0.0) |
+| Xenoblade Chronicles X: Definitive Edition – Nintendo Switch 2 Edition | `0400453019AA8001` | v0 (2.0.0) |
+| Animal Crossing: New Horizons – Nintendo Switch 2 Edition | `04006F8002326000` | v0 (3.0.3) |
+| Xenoblade Chronicles 3 – Nintendo Switch 2 Edition | `040074F013262001` | v786432 (3.0.0) |
+| The Legend of Zelda: Breath of the Wild – Nintendo Switch 2 Edition | `04007EF00011E001` | v0 (1.9.0) |
+| The Elder Scrolls V: Skyrim Anniversary Edition | `04008C6024BB4000` | v0 (1.7.86.0) |
+| Persona 3 Reload | `040091C0232EE000` | v262144 |
+| Hogwarts Legacy | `04009570209F8000` | v0 |
+| eFootball Kick-Off! | `0400984020BE8000` | v0 |
+| Pokémon Scarlet – Nintendo Switch 2 Edition | `0400A3D008C5C000` | v0 (4.0.0) |
+| Resident Evil Requiem | `0400A58024718000` | v0 |
+| The Elder Scrolls IV: Oblivion Remastered | `0400A71024D16000` | v0 (0.1) |
+| The Adventures of Elliot: The Millennium Tales | `0400B6302227E000` | v196608 |
+| Pikmin 4 – Nintendo Switch 2 Edition | `0400B7C00933A000` | v0 (2.0.0) |
+| Devil May Cry 5 | `0400CA902660C000` | v0 (1.1.0) |
+| Bravely Default Flying Fairy HD Remaster | `0400DC401FCE6000` | v131072 |
+| Cyberpunk 2077 | `0400DDB020648000` | v262144 |
+| Xenoblade Chronicles 2 – Nintendo Switch 2 Edition | `0400E95004038001` | v0 (3.0.1) |
+| The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition | `0400F2C0115B6001` | v0 (1.4.3) |
+| Pokémon Legends: Z-A – Nintendo Switch 2 Edition | `0400F43008C44001` | v0 (2.0.2) |
+| ELDEN RING Tarnished Edition | `0400F5802371E000` | v0 (1.0.1) |
+| Xenoblade Chronicles: Definitive Edition – Nintendo Switch 2 Edition | `0400FF500E34A001` | v0 (2.0.0) |
+| Resident Evil 4 | `0400569027BF4000` | v131072 |
+| Nintendo Switch Sports Resort | `04008E001F098000` | v65536 |
+| Sonic Frontiers Definitive Edition | `0400921025B32000` | v65536 (1.0.0) |
+| PRAGMATA | `0400C76024710000` | v196608 |
+
+### Switch 1 (from Peanuts Native 0.2.1, 202 games)
 
 | Game | Title ID | Game update |
 |---|---|---|
 | 13 Sentinels: Aegis Rim | `01003FC01670C000` | 1.10 |
-| 80's OVERDRIVE | `01006B1011B9E000` | 1.1.0 |
 | Advance Wars 1+2: Re-Boot Camp | `0100300012F2A000` | 1.0.0 (base) |
 | AI: THE SOMNIUM FILES - nirvanA Initiative | `0100713016CCC000` | 1.0.2 |
 | Animal Crossing: New Horizons | `01006F8002326000` | 3.0.3 |
@@ -106,7 +150,6 @@ Free storage: a game needs room for its shaders and pack, about 1.3× the size o
 | ASTRAL CHAIN | `01007300020FA000` | 1.0.1 |
 | BALL x PIT | `010086A022444000` | 1.308 |
 | Batman: Arkham Asylum | `0100E870163CA000` | 1.0.0 (base) |
-| Batman: Arkham City | `01003F00163CE000` | 1.0.1 |
 | Batman: Arkham Knight | `0100ACD0163D0000` | 1.0.5 |
 | Battle Brothers | `0100C5000F294000` | 1.14.0 |
 | Bayonetta | `010076F0049A2000` | 1.1 |
@@ -135,20 +178,20 @@ Free storage: a game needs room for its shaders and pack, about 1.3× the size o
 | Devil May Cry 3 Special Edition | `01007B600D5BC000` | 1.0.0, 1.0.1 |
 | Diablo III: Eternal Collection | `01001B300B9BE000` | 2.7.7.92380 |
 | Digimon Story Time Stranger | `010062E01FE0C000` | 1.2.2 |
-| Disco Elysium - The Final Cut | `01006C5015E84000` | update v851968 |
 | Dispatch | `01008BA02525A000` | 1.0.19657 |
 | Donkey Kong Country Returns HD | `01009D901BC56000` | 1.1.0 |
+| Donkey Kong Country: Tropical Freeze | `0100C1F0051B6000` | 1.0.2 |
 | Doraemon Story of Seasons | `010073700E412000` | 1.1.0 |
 | Doraemon Story of Seasons - Friends of the Great Kingdom | `01009B50139A8000` | 1.3.0 |
 | Double Dragon Revive | `01006AE02236C000` | 1.0.0, N1.10 |
 | DRAGON BALL FIGHTERZ | `0100A250097F0000` | 1.0.0 (base), v1703936 (1.33) |
 | DRAGON BALL Z: KAKAROT + A NEW POWER AWAKENS SET | `010051C0134F8000` | 1.70 |
 | DRAGON BALL: Sparking! ZERO | `010035F022078000` | 1.0.0 (base) |
+| DRAGON QUEST I & II HD-2D Remake | `0100D7C01F254000` | 1.0.2 |
 | DRAGON QUEST III HD-2D Remake | `01003E601E324000` | 1.1.2 |
 | DRAGON QUEST VII Reimagined | `0100A9D01C446000` | 1.2.0 |
 | DRAGON QUEST XI S: Echoes of an Elusive Age – Definitive Edition | `01006C300E9F0000` | 1.0.4 |
 | Dreadout 2 | `010032B01C6F2000` | 0.7 |
-| Dying Light Platinum Edition | `01008C8012920000` | 1.0.5 |
 | EA SPORTS FC 27 | `0100C49025D3E000` | 1.8d.6523 |
 | Europa | `0100C8E01DD16000` | 1.4.0 |
 | FANTASIAN Neo Dimension | `01001BB01E8E2000` | 1.0.0, 1.0.2 |
@@ -156,6 +199,7 @@ Free storage: a game needs room for its shaders and pack, about 1.3× the size o
 | FINAL FANTASY (Pixel Remaster) | `01000EA014150000` | 1.2.0 |
 | FINAL FANTASY RESONANCE | `0100606026F12000` | 1.0.1 |
 | FINAL FANTASY RESONANCE, Asian release | `0100B8A026F14000` | 1.0.1 |
+| FINAL FANTASY TACTICS - The Ivalice Chronicles | `010038B015560000` | 1.2.0 |
 | FINAL FANTASY XII THE ZODIAC AGE | `0100EB100AB42000` | 1.1.0 |
 | Fire Emblem Engage | `0100A6301214E000` | 2.0.0 |
 | Fire Emblem: Three Houses | `010055D009F78000` | 1.2.0 |
@@ -171,20 +215,22 @@ Free storage: a game needs room for its shaders and pack, about 1.3× the size o
 | Inscryption | `010027F017B12000` | 1.41.2 |
 | INSIDE | `0100D2D009028000` | 1.0.3 (and 1.0.0) |
 | Is This Seat Taken? | `0100B1F023E08000` | 1.0.1 |
-| K-Pop Rising - Dream to Shine | `0100C9302832C000` | 1.0.6962 |
 | Katamari Damacy REROLL | `0100D7000C2C6000` | 1.2 |
 | Kingdom Hearts Final Mix | `010090C022978001` | 1.0.0 (program 1) |
 | Kingdom Hearts II Final Mix | `010090C022978003` | 1.0.0 (program 3) |
 | Kirby and the Forgotten Land | `01004D300C5AE000` | 1.1.0 |
 | Kirby Star Allies | `01007E3006DDA000` | 4.0.0a |
 | Kirby's Return to Dream Land Deluxe | `01006B601380E000` | 1.0.0 (base) |
+| K-Pop Rising - Dream to Shine | `0100C9302832C000` | 1.0.6962 |
 | LEGO 2K Drive | `0100739018020000` | 1.17 |
 | LEGO CITY UNDERCOVER | `010085500130A000` | 1.0.3 |
 | LEGO MARVEL Super Heroes | `01006F600FFC8000` | 1.0.1 |
 | Luigi's Mansion 3 | `0100DCA0064A6000` | 1.4.0 |
 | Mario & Luigi: Brothership | `01006D0017F7A000` | 1.0.1 (Android unverified) |
+| Mario + Rabbids Kingdom Battle | `010067300059A000` | 1.9.589692 |
 | Mario Kart 8 Deluxe | `0100152000022000` | 4.0.0, 4.0.1 |
 | Mario Tennis Aces | `0100BDE00862A000` | 3.1.0 |
+| Mario vs. Donkey Kong | `0100B99019412000` | 1.0.0 |
 | Master Detective Archives: RAIN CODE | `0100149019460000` | 1.4.0 |
 | Mega Man 11 | `0100B0C0086B0000` | 1.0.1 |
 | Mega Man Star Force Legacy Collection | `0100C99024EDE000` | 1.0.1 |
@@ -194,6 +240,7 @@ Free storage: a game needs room for its shaders and pack, about 1.3× the size o
 | Mighty Morphin Power Rangers: Rita's Rewind | `0100CAC01C2E4000` | 1.0.7 (Android bring-up) |
 | Mina the Hollower | `0100DCD01F306000` | 1.0.0 |
 | Minecraft Dungeons II | `0100A7C01B792000` | 1.1.3.0 |
+| Monster Hunter Rise | `0100B04011742000` | 16.0.2 |
 | Monster Hunter Stories 2: Wings of Ruin | `0100E21011446000` | 1.5.2 |
 | Monster Sanctuary | `0100A0F00DA68000` | 2.1.0 (provisional, packed on a PC, not run on a device) |
 | MotoGP 25 | `01006C7021024000` | 1.0.4 (`v262144`) |
@@ -207,6 +254,7 @@ Free storage: a game needs room for its shaders and pack, about 1.3× the size o
 | OCTOPATH TRAVELER | `010057D006492000` | 1.0.5 |
 | Octopath Traveler 0 | `01005270232F2000` | 1.0.5 |
 | OCTOPATH TRAVELER II | `0100A3501946E000` | 1.1.1 |
+| Ōkami HD | `0100276009872000` | 1.0.0 (base) |
 | Once Upon a Katamari | `0100BDF0197C8000` | 2.0.2 |
 | One Piece Odyssey Deluxe Edition | `0100D9601A994000` | 1.0.0 |
 | One Piece Pirate Warriors 4 | `01008FE00E2F6000` | 1.0.0, 1.8.7 |
@@ -215,6 +263,7 @@ Free storage: a game needs room for its shaders and pack, about 1.3× the size o
 | Outer Wilds | `01003DC0144B6000` | 1.1.14 |
 | Paper Mario: The Thousand-Year Door | `0100ECD018EBE000` | 1.0.1 |
 | Pepper Grinder | `0100B98019068000` | 1.0.4 |
+| Persona 4 Golden | `010062B01525C000` | 1.0.2 |
 | Persona 5 Royal | `01005CA01580E000` | 1.0.2 |
 | PICROSS S | `0100BA0003EEA000` | 1.6.2 |
 | PICROSS S GENESIS & Master System edition | `010089701567A000` | 1.1.0 |
@@ -241,6 +290,7 @@ Free storage: a game needs room for its shaders and pack, about 1.3× the size o
 | Red Dead Redemption | `01007820196A6000` | v458752 |
 | Resident Evil 4 | `010099A00BC1E000` | v131072 |
 | Resident Evil 6 | `01002A000CD48000` | 2.0.0 |
+| Rhythm Heaven Groove | `0100D9F01D474000` | 1.0.0 |
 | Sea of Stars | `01008C0016544000` | 1.0.45861 / 2.0.59001 / 3.0.60151 |
 | SHIN MEGAMI TENSEI V: Vengeance | `010069C01AB82000` | 1.0.3 |
 | SONIC X SHADOW GENERATIONS | `01005EA01C0FC000` | 1.1.0 |
@@ -274,7 +324,6 @@ Free storage: a game needs room for its shaders and pack, about 1.3× the size o
 | The Legend of Zelda: Link's Awakening | `01006BB00C6F0000` | 1.1.0 |
 | The Legend of Zelda: Skyward Sword HD | `01002DA013484000` | 1.0.1 |
 | The Legend of Zelda: Tears of the Kingdom | `0100F2C0115B6000` | 1.4.3 |
-| The Walking Dead: The Complete First Season | `010029200B6AA000` | 1.0.1 |
 | The Witcher 3: Wild Hunt — Complete Edition | `01003D100E9C6000` | 4.04b |
 | Tiebreak: Official Game of the ATP and WTA | `010008301AA96000` | 1.5.0 |
 | Tomodachi Life: Living the Dream | `010051F0207B2000` | 1.0.4 |
@@ -293,7 +342,6 @@ Free storage: a game needs room for its shaders and pack, about 1.3× the size o
 | Xenoblade Chronicles: Definitive Edition | `0100FF500E34A000` | 1.1.2 |
 | Yoru, Tomosu | `0100C2901153C000` | v0 (base, Japanese release) |
 | Yoshi's Crafted World | `01006000040C2000` | 1.0.1 |
-| Ōkami HD | `0100276009872000` | 1.0.0 (base) |
 
 The app tells you if your dump is another version.
 

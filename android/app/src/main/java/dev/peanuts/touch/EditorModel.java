@@ -96,6 +96,22 @@ public final class EditorModel {
         c.mode = ControlsDoc.MODES[k];
     }
 
+    /** The D-pad's other style: round becomes a cross, a cross round; nothing for another control */
+    public void nextStyle(int i) {
+        ControlsDoc.Control c = controls.get(i);
+        if (ControlsDoc.DPAD.equals(c.kind)) c.style = ControlsDoc.CROSS.equals(c.style) ? ControlsDoc.ROUND : ControlsDoc.CROSS;
+    }
+
+    /** Control i's own colour (#RRGGBB), or null: as the others; anything that is not a colour changes nothing */
+    public void setColor(int i, String color) {
+        if (color == null || ControlsDoc.isColor(color)) controls.get(i).color = color;
+    }
+
+    /** Control i's own opacity, 0.1 to 1 in steps of 0.05; NaN: the overall opacity, as the others */
+    public void setOpacity(int i, float opacity) {
+        controls.get(i).opacity = Float.isNaN(opacity) ? Float.NaN : Math.max(ControlsDoc.OPACITY_MIN, Math.min(1f, Math.round(opacity * 20) / 20f));
+    }
+
     /** Every control the editor lists shown again; Home and Capture keep their own switches (off by default, so a stray touch never opens the menu) */
     public void showAll() { for (ControlsDoc.Control c : controls) if (c.host()) c.shown = true; }
 

@@ -2094,6 +2094,11 @@ __attribute__((visibility("default"))) void nxhost_pso_prepare_status(char *buf,
 }
 __attribute__((visibility("default"))) void nxhost_pso_prepare_skip(void) {
     if (!atomic_load(&g_prep)) atomic_store(&g_pre_skip, 1);   // 343: Skip without a hold closes the prewarm count   // 342: Skip before the hold: none is armed at the first submission
+    // 349: after Skip the prewarm threads go on while the game plays and allocates: a floor made for the hold (DM_VK_PSO_PREP_MIN_AVAIL_MB) let them
+    // take the memory the game needed (Ocarina of Time on an AYN Thor: low_memory kill at 6.8 GB). The floor rises to DM_VK_PSO_SKIP_MIN_AVAIL_MB
+    // (2560 MiB; 0 keeps the hold's) and prewarm stops there; the frame path still makes any pipeline a draw needs
+    int skip_floor = VKA_ENV("DM_VK_PSO_SKIP_MIN_AVAIL_MB", 2560);
+    if (g_prep_floor && skip_floor > g_prep_floor) { VLOGQ(pso, "prepare skipped: prewarm goes on above %d MiB available (was %d)", skip_floor, g_prep_floor); g_prep_floor = skip_floor; }
     if (atomic_load(&g_pred_stop)) atomic_store(&g_pred_force, 1);   // (a second Skip while the hold's builds are finished, "Start now": the game goes on at once)
     prep_end("the player skipped the rest");
 }

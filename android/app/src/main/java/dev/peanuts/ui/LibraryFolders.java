@@ -133,6 +133,7 @@ final class LibraryFolders {
     /** Settings' Add folder: what is in the folder, then the picker; again after each folder, with what was added, until Done */
     static void addSheet(Activity a) {
         if (!sheetOpen) added.clear();
+        added.removeIf(x -> { for (String p : x.kind.list(a)) if (FolderList.same(p, x.path)) return false; return true; });   // a kind's step that refused it (the saves folder not changed)
         sheetOpen = false;
         LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);

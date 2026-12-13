@@ -62,6 +62,7 @@ static inline int vka_auto_rules(const vka_auto_in *in, vka_auto_rule *o, int ma
     VKA_AUTO_ADD(q, "DM_VK_GS_FILL", 1, NULL);                                                               // vka_shader.c gs_fill
     VKA_AUTO_ADD(q, "DM_VK_IMG_DECL", 0, NULL);                                                              // vka_shader.c, vka_imgdecl.h (PEANUTS)
     VKA_AUTO_ADD(q, "DM_VK_VIN_SCALED_CVT", 1, NULL);                                                        // vka_dev.c, vka_draw.c vin_format (PEANUTS)
+    VKA_AUTO_ADD(q, "DM_VK_SUBGROUP_PIN", 0, NULL);                                                          // vka_shader.c sg_plan (PEANUTS)
     VKA_AUTO_ADD(q && !in->memu && in->prof_prepass_cut, "DM_VK_MESH_PREPASS_SKIP", 1, "the profile's mesh_prepass_cut, mesh shaders on");   // vka_draw.c mesh_cut
     VKA_AUTO_ADD(in->qcom_old && in->prof_push_desc_off, "DM_VK_PUSH_DESC", 0, "driver version before 512.800, the profile's push_desc_qcom_old off");   // vka_pso.c layout_slow; PEANUTS
 #undef VKA_AUTO_ADD

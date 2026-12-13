@@ -86,6 +86,14 @@ public final class KitsJvmTest {
         check(Kits.parse(good.replace("kit-" + ID, "kit-" + OTHER), "0.1.10") == null, "a row whose file is another game's kit");
         check(Kits.parse(good.replace("\t" + kit.length + "\t", "\t" + (Kits.MAX_KIT + 1) + "\t"), "0.1.10") == null, "a kit larger than any kit may be");
 
+        // the kits of a multi-program application's other programs (the application's title ID + n), which the game's build fetches with its own (BuildService.stepKit)
+        String prog1 = "0100000000010001", prog3 = "0100000000010003";
+        Map<String, Kits.Kit> multi = Kits.parse(manifest("0.1.10", row(ID, 1, kit), row(prog3, 1, kit), row(prog1, 1, kit), row(OTHER, 2, other)), "0.1.10");
+        check(Kits.programs(multi, ID).equals(Arrays.asList(prog1, prog3)), "programs 1 and 3, in order: " + Kits.programs(multi, ID));
+        check(Kits.programs(multi, prog1).equals(Arrays.asList(prog3)), "from program 1: the others, not itself (program 0 is the game's own build)");
+        check(Kits.programs(multi, OTHER).isEmpty() && Kits.programs(Kits.parse(good, "0.1.10"), ID).isEmpty(), "a game of one program has none");
+        check(Kits.programs(multi, "not a title id").isEmpty() && Kits.programs(multi, null).isEmpty() && Kits.programs((Map<String, Kits.Kit>) null, ID).isEmpty(), "nothing to look in");
+
         // the releases' signature: a fetched manifest, history or index counts only with it (ECDSA P-256 over SHA-256, the public key in the APK)
         java.security.KeyPairGenerator kpg = java.security.KeyPairGenerator.getInstance("EC");
         kpg.initialize(new java.security.spec.ECGenParameterSpec("secp256r1"));
@@ -252,6 +260,12 @@ public final class KitsJvmTest {
         check(Kits.history(c, OTHER).size() == 1 && Kits.history(c, OTHER).get(0).notes.get(0).authors.isEmpty(), "each game its own versions");
         check(KitNotes.by(java.util.Arrays.asList("a", "b", "c")).equals("By a, b and c") && KitNotes.by(java.util.Arrays.asList("a")).equals("By a") && KitNotes.by(new java.util.ArrayList<>()).isEmpty(), "who made it");
         check(KitNotes.compare("1.10.0", "1.9.9") > 0 && KitNotes.compare("1.0.0", "1.0.0") == 0 && KitNotes.compare("", "0.0.1") < 0 && KitNotes.compare(null, "1.0.0") < 0, "versions are numbers");
+        // the game page's What's new line (h: 1.10.0, 1.9.0, 1.0.0): only while the build is older than the newest kit this app builds with
+        check(KitNotes.news(h, "1.0.0", "1.10.0") == h.get(0), "built with an older kit: the newest version shows");
+        check(KitNotes.news(h, "1.10.0", "1.10.0") == null, "rebuilt with the newest: no line");
+        check(KitNotes.news(h, "", "1.10.0") == null && KitNotes.news(h, null, "1.10.0") == null, "not built, or a pack that keeps no version: no line");
+        check(KitNotes.news(h, "1.0.0", "1.9.0") == h.get(1), "a newer kit for a later app is left out: the one a rebuild brings shows");
+        check(KitNotes.news(h, "1.9.0", "1.9.0") == null && KitNotes.news(h, "1.0.0", "") == null && KitNotes.news(null, "1.0.0", "1.10.0") == null, "built with what this app has, no kit, no history: no line");
         Kits.keep(c, ID, pack);
         check(Kits.keptVersion(pack).equals(Kits.version(c, ID)) && Kits.keptVersion(new File(root, "nowhere")).isEmpty(), "the version the pack was built with");
 

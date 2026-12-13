@@ -718,6 +718,8 @@
     </string-array>
     <string-array name="arr_rotation">
         <item>Horizontal</item>
+        <item>Horizontal (fija)</item>
+        <item>Horizontal invertida (fija)</item>
         <item>Automática</item>
     </string-array>
     <string-array name="arr_display">

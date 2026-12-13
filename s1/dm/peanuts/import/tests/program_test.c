@@ -1,8 +1,10 @@
 // program_test: a multi-program application's programs, each a .nup of its own (nximport_set_program), with no game data: one base NSP whose CNMT lists
 // three Program records, program indices 1, 0, 2 in that order (a record's order is not its index: Hotline Miami Collection lists a game before its picker).
+// Then an update that lists a program its base does not have (#2632): that program's update is left out, and program 0 imports as it would without it.
 #define _GNU_SOURCE
 #include "nximport.h"
 #include "nsp_fixture.h"
+#include <fcntl.h>
 #include <unistd.h>
 
 static int fails, checks;
@@ -60,6 +62,46 @@ static const char *build_in(const char *nup, const char *dir, const char *main) 
     fclose(fp); unlink(f); return out;
 }
 
+static uint8_t *slurp(const char *p, size_t *n) {
+    FILE *f = fopen(p, "rb"); if (!f) return NULL;
+    fseek(f, 0, SEEK_END); long l = ftell(f); fseek(f, 0, SEEK_SET);
+    uint8_t *b = malloc((size_t)l + 1); if (!b || fread(b, 1, (size_t)l, f) != (size_t)l) { free(b); fclose(f); return NULL; }
+    fclose(f); *n = (size_t)l; return b;
+}
+static int same_file(const char *a, const char *b) {
+    size_t na = 0, nb = 0; uint8_t *x = slurp(a, &na), *y = slurp(b, &nb); int same = x && y && na == nb && !memcmp(x, y, na);
+    free(x); free(y); return same;
+}
+// An import, with what the importer writes to stderr (its notes: "nximport: ...") kept in err
+static int import_noted(const char *nup, const char **in, int n, const char *tid, const char *dir, char *err, size_t errn) {
+    char f[500]; snprintf(f, sizeof f, "%s/stderr.txt", dir);
+    int fd = open(f, O_RDWR | O_CREAT | O_TRUNC, 0600), keep = dup(2); if (fd < 0 || keep < 0) abort();
+    fflush(stderr); dup2(fd, 2);
+    int rc = nximport_write_nup(nup, in, n, tid, NULL, NULL);
+    fflush(stderr); dup2(keep, 2); close(keep);
+    ssize_t got = pread(fd, err, errn - 1, 0); err[got > 0 ? got : 0] = 0; close(fd); unlink(f);
+    return rc;
+}
+
+// An update that lists a program its base does not have (#2632): the fixture's update with its Program record once more under program index 1, whose
+// RomFS is a patch, and a base with program 0 only. The import leaves program 1's update out and says so on stderr, and the .nup is the one the same base
+// and update give without that record. Program 0's own base is still needed: that update alone is refused as before
+static void update_program_without_base(const FxKeys *k, const char *dir, const char *tid) {
+    FxGame g, x; char ref[500], nup[500], err[4096], line[300]; uint64_t st = fx_state;
+    fx_game(k, dir, "ref", TID, 0, 0, &g);
+    fx_state = st; fx_upd_program1 = 1; fx_game(k, dir, "p1", TID, 0, 0, &x); fx_upd_program1 = 0;   // the same bytes, but for the update's CNMT
+    snprintf(ref, sizeof ref, "%s/ref.nup", dir); snprintf(nup, sizeof nup, "%s/p1.nup", dir);
+    { const char *in[] = { g.base, g.upd };
+      CHECK(!nximport_write_nup(ref, in, 2, tid, NULL, NULL), "the base and its update (%s)", nximport_last_error()); }
+    { const char *in[] = { x.base, x.upd }; int rc = import_noted(nup, in, 2, tid, dir, err, sizeof err);
+      CHECK(!rc && same_file(nup, ref), "the update that also lists program 1: imported, and the .nup is the one without that record (rc=%d %s)", rc, rc ? nximport_last_error() : "");
+      snprintf(line, sizeof line, "nximport: the update v131072 patches program 1's RomFS, and the base %s has no program 1 among the inputs: program 1's update is left out\n", tid);
+      CHECK(strstr(err, line), "stderr says program 1's update is left out (stderr: \"%s\")", err); }
+    { const char *in[] = { x.upd };
+      CHECK(nximport_write_nup(nup, in, 1, tid, NULL, NULL) && strstr(nximport_last_error(), "the update v131072 patches the base game's RomFS: the base"),
+            "that update alone is refused for program 0's base, as before (\"%s\")", nximport_last_error()); }
+}
+
 int main(void) {
     const char *td = getenv("TMPDIR"); char dir[400], keys[500], nsp[500], nup[500], tid[17], builds[NP][33]; FxKeys k;
     snprintf(dir, sizeof dir, "%s/program_test-XXXXXX", td && *td ? td : "/tmp");
@@ -84,6 +126,7 @@ int main(void) {
     CHECK(nximport_write_nup(nup, in, 1, tid, NULL, NULL) && strstr(nximport_last_error(), "has no program 3") && access(nup, F_OK),
           "a program the title does not have is refused, and nothing is written: \"%s\"", nximport_last_error());
     nximport_set_program(0);
+    update_program_without_base(&k, dir, tid);
 
     char cmd[600]; snprintf(cmd, sizeof cmd, "rm -rf '%s'", dir); if (system(cmd)) {}
     printf("program_test: %d checks, %d failed\n", checks, fails);

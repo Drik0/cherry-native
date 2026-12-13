@@ -51,6 +51,15 @@ public final class PrepareText {
 
     /** PEANUTS: a failure's cause (Failure.cause): shaders that come from files the import does not have, in an import without add-on content (addonNotImported) */
     static final String CAUSE_ADDON = "addon_not_imported";
+    /** PEANUTS: a failure's cause: a guest Vulkan game packed from a version it cannot play from (GUEST_VULKAN_ONLY, #2184); dev.peanuts.build.Prepare ends the build as VERSION_UNPLAYABLE on it */
+    public static final String CAUSE_GUEST_VULKAN = "guest_vulkan_version";
+    /**
+     * PEANUTS: what pack_android.py's [RED] line says (its GUEST_VULKAN_ONLY) when a guest Vulkan game (guest_vulkan row: Hades) is packed from another main build than
+     * the row's, before the version it plays from and a ';'. test_android_preparetext.py checks the tool still prints this text
+     */
+    static final String GUEST_VULKAN_ONLY = "draws with its own Vulkan shaders, which this app passes to the phone only for";
+    /** PEANUTS: what shader_split.py's [RED] line for such a file says after the file's path */
+    static final String DAMAGED = ": the game file is damaged: ";
 
     /** The warning Try anyway shows before it relaxes a check: what may go wrong, plainly */
     static String ANYWAY_WARNING() { return Words.s("prepare_this_goes_on_without_the_check", "This goes on without the check that stopped it. The game may not start, may crash, or may draw parts wrongly or not at all. ")
@@ -74,6 +83,20 @@ public final class PrepareText {
         String what = step + " stopped.";
         if (red.startsWith(XLATE_MISMATCH))
             return new Failure(what + " " + XLATE_MISMATCH_TEXT(), detail, FIX_UPDATE);
+        // PEANUTS begin: a damaged game file stops the step the same way at every try: no Retry (FIX_NONE), and the build offers the game's sheet (CAUSE_DAMAGED)
+        if (red.contains(DAMAGED))
+            return new Failure(what + " A game file is damaged: " + shown(red.substring(0, red.indexOf(DAMAGED)))
+                    + ". Copy or dump the game again, then import it again.", detail, FIX_NONE, CAUSE_DAMAGED, 0, 0);
+        // PEANUTS end
+        // PEANUTS begin: a guest Vulkan game's other version (#2184) stops the same way at every try: no Retry (FIX_NONE), the card names the version it plays from,
+        // and the build offers the game's sheet, where that update is added (CAUSE_GUEST_VULKAN)
+        int only = red.indexOf(GUEST_VULKAN_ONLY);
+        if (only >= 0) {
+            String rest = red.substring(only + GUEST_VULKAN_ONLY.length()).trim(), version = rest.contains(";") ? rest.substring(0, rest.indexOf(';')).trim() : "";
+            return new Failure(what + " This game plays only from " + (version.isEmpty() ? "" : version + ", ")
+                    + "the version its own Vulkan shaders were checked with. Add that update to the game, then build again.", detail, FIX_NONE, CAUSE_GUEST_VULKAN, 0, 0);
+        }
+        // PEANUTS end
         if (red.contains("MemoryError") || red.contains("out of memory") || code == 137)
             return new Failure(what + Words.s("prepare_the_phone_ran_out_of", " The phone ran out of memory. Close other apps, then tap Retry."), detail, FIX_RETRY);
         if (red.contains("No space left") || red.contains("ENOSPC"))

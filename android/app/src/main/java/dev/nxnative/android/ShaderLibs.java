@@ -684,6 +684,7 @@ final class ShaderLibs {
     static List<String> selection(File profile) throws IOException {
         File seen = new File(profile, SELECTED);
         if (!seen.isFile()) return null;
+        if (!new File(profile, "shader_map.tsv").isFile()) return null;   // 349: a profile without its tables (PackService.adoptSplitTables): every shader, from a full split
         Set<String> map = new HashSet<>();
         for (String l : Files.readAllLines(new File(profile, "shader_map.tsv").toPath(), StandardCharsets.UTF_8)) {
             if (l.isEmpty() || l.startsWith("#") || l.startsWith("package\t")) continue;

@@ -265,6 +265,7 @@ final class Readiness {
 
     /** Qualcomm's PCI vendor ID, as VkPhysicalDeviceProperties.vendorID reports it (gpu.vendor) */
     static final long VENDOR_QUALCOMM = 0x5143;
+    static final long VENDOR_ARM = 0x13b5;   // Mali (VkPhysicalDeviceProperties.vendorID)
 
     /**
      * Whether the custom drivers the app installs can run on this GPU: they are Adreno drivers (Turnip, Qualcomm's builds) loaded through libadrenotools, so only on
@@ -273,7 +274,10 @@ final class Readiness {
     static boolean customDriversFit(Map<String, String> f) {
         String v = f == null ? null : f.get("gpu.vendor");
         if (v == null || v.isEmpty()) return true;
-        try { return Long.decode(v.trim()) == VENDOR_QUALCOMM; } catch (NumberFormatException e) { return true; }
+        try {
+            long id = Long.decode(v.trim());
+            return id == VENDOR_QUALCOMM || (id == VENDOR_ARM && "mali".equals(BuildConfig.NX_FLAVOR));   // 349: the Mali APK loads PanVK through the same loader
+        } catch (NumberFormatException e) { return true; }
     }
 
     /**

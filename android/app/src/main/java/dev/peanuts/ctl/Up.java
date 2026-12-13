@@ -283,7 +283,7 @@ final class Up {
                     dev.peanuts.PeanutsPrefs.bottomScreenGamesPage(c, "cover".equals(ch.value) ? dev.peanuts.PeanutsPrefs.GAMES_COVER : dev.peanuts.PeanutsPrefs.GAMES_STATS);
                 }
                 break;
-            case "display": call(k("GameSettings"), null, "setDisplay", new Class<?>[] {Context.class, String.class, int.class}, c, titleId, ch.value); break;
+            case "display": call(k("GameSettings"), null, "setDisplay", new Class<?>[] {Context.class, String.class, String.class}, c, titleId, ch.value); break;
             default: throw new NoSuchMethodException(ch.key);
         }
     }

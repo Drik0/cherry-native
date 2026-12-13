@@ -722,6 +722,8 @@
     </string-array>
     <string-array name="arr_rotation">
         <item>Poziomo</item>
+        <item>Poziomo (stała)</item>
+        <item>Poziomo odwrócona (stała)</item>
         <item>Automatycznie</item>
     </string-array>
     <string-array name="arr_display">

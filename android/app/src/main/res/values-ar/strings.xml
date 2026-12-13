@@ -730,6 +730,8 @@
     </string-array>
     <string-array name="arr_rotation">
         <item>أفقي</item>
+        <item>أفقي (ثابت)</item>
+        <item>أفقي معكوس (ثابت)</item>
         <item>تلقائي</item>
     </string-array>
     <string-array name="arr_display">

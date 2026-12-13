@@ -35,15 +35,35 @@ import javax.net.ssl.HttpsURLConnection;
 final class DriverFetch {
     private DriverFetch() {}
 
-    /** The one list of driver repositories: { GitHub owner/name, label } */
-    static final String[][] REPOS = {
+    /**
+     * 349: Mali's PanVK drivers (Mesa's Vulkan driver for Arm GPUs), first, in the Mali APK only (a community tester's list). Take a release's
+     * "-adrenotools" zip where it has one: the zip with meta.json that the loader reads
+     */
+    private static final String[][] PANVK = {
+        {"zenithblue-oss/panvk-kbase-android", "Mesa PanVK, universal (Mali v6 to v14): its -adrenotools zip"},
+        {"GunaCharanTeja/panvk-kbase-android", "PanVK G615 (Mali-G615, Dimensity 7300): its -adrenotools zip"},
+        {"FristOneRR/FristOneRR-Panvk-Driver", "FristOneRR PanVK (G57, G68, G77, G78; not G615)"},
+        {"JimVulkan/mali-panvk", "Mali PanVK (JimVulkan)"},
+        {"faux123/panvk-faux123-driver-rg556", "PanVK faux123"},
+    };
+
+    /** The one list of driver repositories: { GitHub owner/name, label } (DriverPort reads it by reflection) */
+    static final String[][] REPOS = withPanvk(new String[][] {
         {"MrPurple666/purple-turnip", "Mr. Purple Turnip"},
         {"K11MCH1/AdrenoToolsDrivers", "KIMCHI Turnip"},
         {"whitebelyash/freedreno_turnip-CI", "whitebelyash Turnip CI"},
         {"Weab-chan/freedreno_turnip-CI", "Weab-chan Freedreno CI"},
         {"crueter/GameHub-8Elite-Drivers", "GameHub Adreno 8xx"},
         {"StevenMXZ/Adreno-Tools-Drivers", "StevenMXZ Qualcomm 891.14 (recommended) and Turnip"},
-    };
+    });
+
+    private static String[][] withPanvk(String[][] base) {
+        if (!"mali".equals(BuildConfig.NX_FLAVOR)) return base;
+        String[][] all = new String[PANVK.length + base.length][];
+        System.arraycopy(PANVK, 0, all, 0, PANVK.length);
+        System.arraycopy(base, 0, all, PANVK.length, base.length);
+        return all;
+    }
 
     private static final long MAX_ZIP = 512L << 20;
     private static final Handler UI = new Handler(Looper.getMainLooper());
