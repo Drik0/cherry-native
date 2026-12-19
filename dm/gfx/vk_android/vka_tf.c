@@ -180,7 +180,7 @@ VkShaderModule vka_tf_module(vka_shader *s, const vka_gkey *k) {
         free(owned); w = owned = typed;
     }
     if (w && (tex_u || tex_s)) {
-        uint32_t *typed = vka_spv_img_retype(w, nw, stage * DMSH_VK_STAGE_BINDINGS, tex_u, tex_s, &nw, err, sizeof err);
+        uint32_t *typed = vka_spv_tex_variant(w, nw, stage * DMSH_VK_STAGE_BINDINGS, tex_u, tex_s, vka_rs_q / 4.0f, &nw, err, sizeof err);
         free(owned); w = owned = typed;
     }
     if (w && !gs) {

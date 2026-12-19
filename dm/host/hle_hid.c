@@ -352,7 +352,16 @@ static void style_changed(uint32_t id) { int k = style_ev_slot(id); void *ev = k
 // otherwise keep reading the npad that went away. When it changed is kept for the controller applet a game opens because of it (ctrl_support)
 static _Atomic uint64_t g_mode_change_ns; static _Atomic int g_mode_changed;
 #define MODE_APPLET_NS 5000000000ull
-void dm_hid_opmode_changed(void) { atomic_store(&g_mode_change_ns, now_ns()); atomic_store(&g_mode_changed, 1); style_changed(NPAD_NO1); style_changed(NPAD_HANDHELD); }
+// Clear the old motors only after any send that resolved the previous controller has finished.
+static pthread_mutex_t g_vib_lock = PTHREAD_MUTEX_INITIALIZER;
+void dm_hid_opmode_changed(void) {
+    atomic_store(&g_mode_change_ns, now_ns()); atomic_store(&g_mode_changed, 1);
+    pthread_mutex_lock(&g_vib_lock);
+    uint32_t moved = 1u | merged_players();
+    for (int p = 0; p < DM_PLAYERS; p++) if (moved >> p & 1) dm_haptics_clear(p);
+    pthread_mutex_unlock(&g_vib_lock);
+    style_changed(NPAD_NO1); style_changed(NPAD_HANDHELD);
+}
 // The controllers appear (styles_set above): the style events bound before fire, as on a connect. why: what lifted it, for the log (red: a game that never set them)
 static void styles_now(int red, const char *why) {
     if (styles_set() || atomic_exchange(&g_styles_set, 1) == 1) return;   // once, whichever thread comes first
@@ -1115,59 +1124,78 @@ HLE_FORCE("_ZN2nn3hid22GetSixAxisSensorStatesEPNS0_18SixAxisSensorStateEiRKNS0_1
     return six_states(out, n, *h); }
 // Vibration handles: byte 0 = SDK style index (FullKey 3, Handheld 4, JoyDual 5, JoyLeft 6, JoyRight 7: 3 + the style's bit number), byte 1 = npad id, byte 2 = device
 // (the left or right motor of a pad, the Joy-Con of a pair; a single Joy-Con's own side). See libnx hid.c _hidGetVibrationDeviceHandles. Only the styles this host connects are exposed.
-// The players a vibration handle names, before its haptics output is asked about: the handle bytes are checked and the npad's style decides the rest. A game asks whether
-// a channel is mounted once, often at boot: on the console the controller is there then, while a Bluetooth pad here may connect seconds later, so mounted and
-// GetVibrationDeviceInfo answer from this (Echoes of Wisdom cached "not mounted" at boot and never sent rumble, upstream nxnative PR #2859); sends keep only the
-// players that have a routed output (vib_targets)
-// motor: the pad's motor the handle drives (0 left, 1 right). A FullKey handle a game got before its controller was shown in another style still reaches it, as a pair's Joy-Cons
-// or the shown side of a single Joy-Con: games keep the handles they got first (Super Mario Odyssey keeps sending to its FullKey ones after a pair connects)
-static uint32_t vib_valid(uint32_t h, int *motor) {
+// Some games cache a JoyDual pair per slot at boot, before the controller style is known. Each handle identifies
+// a side independently of connection. Only a mounted controller with a routed output can receive a value.
+static int vib_pair_compat(void) {
+    const char *e = getenv("DM_RUMBLE_JOYDUAL");
+    return !e || atoi(e) != 0;
+}
+static int vib_channel(uint32_t h) {
     unsigned type = h & 0xff, id = h >> 8 & 0xff, dev = h >> 16 & 0xff;
-    if (h >> 24 || dev > 1 || type < 3 || type > 7) return 0;
+    if (h >> 24 || !id_bit(id) || dev > 1 || type < 3 || type > 7) return -1;
+    if (type >= 6 && dev != (type == 7)) return -1;   // a single Joy-Con has only its own side
+    return (int)dev;
+}
+static uint32_t vib_valid(uint32_t h, int *motor) {
+    int dev = vib_channel(h);
+    if (dev < 0) return 0;
+    unsigned type = h & 0xff, id = h >> 8 & 0xff;
     int p = player_of(id);
     uint32_t st = style_for_player(id, p);
-    if (!st || (st != (1u << (type - 3)) && !(type == 3 && (st == STYLE_JOYDUAL || st == (dev ? STYLE_JOYRIGHT : STYLE_JOYLEFT))))) return 0;
-    if (type >= 6 && dev != (type == 7)) return 0;   // a single Joy-Con's one device is its own side
-    if (motor) *motor = (int)dev;
+    if (!st) return 0;
+    if (st != (1u << (type - 3))) {
+        // FullKey handles kept through a style change may also reach the exposed side of a single Joy-Con.
+        int full = type == 3 && (st == STYLE_JOYDUAL || st == (dev ? STYLE_JOYRIGHT : STYLE_JOYLEFT));
+        int pair = type == 5 && (st == STYLE_FULLKEY || st == STYLE_HANDHELD) && vib_pair_compat();
+        if (!full && !pair) return 0;
+    }
+    if (motor) *motor = dev;
     return p == 0 ? 1u | merged_players() : 1u << p;
 }
 static uint32_t vib_targets(uint32_t h, int *motor) { return vib_valid(h, motor) & dm_haptics_available(); }   // the players of a send: a valid channel with a routed output
 static void vib_send(const uint32_t *handles, const dm_vibration *values, int n) {
     if (!handles || !values || n <= 0) return;
-    dm_vibration_update updates[DM_PLAYERS * 2];
-    uint32_t used = 0; int unrouted = 0;
+    // A batch can address one motor as both a whole controller and a pair. Keep the last value for each
+    // handle so an idle alias never silences an active motor. Prefer the whole controller if both are active.
+    const dm_vibration *last[DM_PLAYERS * 2][2] = {0};
+    int unrouted = 0;
+    pthread_mutex_lock(&g_vib_lock);
     for (int i = 0; i < n; i++) {
         int m = 0; uint32_t targets = vib_targets(handles[i], &m);
         if (!targets) unrouted++;
-        for (int p = 0; p < DM_PLAYERS; p++) if (targets >> p & 1) {
-            int k = p * 2 + m;
-            updates[k] = (dm_vibration_update){p, m, values[i]}; used |= 1u << k;
-        }
+        int paired = (handles[i] & 0xff) == 5;
+        for (int p = 0; p < DM_PLAYERS; p++) if (targets >> p & 1) last[p * 2 + m][paired] = &values[i];
     }
+    dm_vibration_update updates[DM_PLAYERS * 2];
     int count = 0;
-    for (int k = 0; k < DM_PLAYERS * 2; k++) if (used >> k & 1) updates[count++] = updates[k];
+    for (int k = 0; k < DM_PLAYERS * 2; k++) {
+        const dm_vibration *v = last[k][0], *pair = last[k][1];
+        if (pair && (!v || !(v->amplitude_low > 0 || v->amplitude_high > 0))) v = pair;
+        if (v) updates[count++] = (dm_vibration_update){k / 2, k % 2, *v};
+    }
     if (getenv("DM_RUMBLE_LOG")) {   // Count input values before deduplicating motors, including partially routed batches.
-        static pthread_mutex_t log_lock = PTHREAD_MUTEX_INITIALIZER;
         static uint64_t sends, dropped, t0; static float peak; struct timespec ts;
-        pthread_mutex_lock(&log_lock);   // SDK sends can arrive from several game threads.
         clock_gettime(CLOCK_MONOTONIC, &ts);
         uint64_t now = ts.tv_sec; sends += n; dropped += unrouted;
         for (int i = 0; i < n; i++) peak = fmaxf(peak, fmaxf(values[i].amplitude_low, values[i].amplitude_high));
         if (now != t0) { LOG("rumble: %llu values sent, %llu with no output, peak amplitude %.2f, handle %#x", sends, dropped, peak, handles[0]); sends = dropped = 0; peak = 0; t0 = now; }
-        pthread_mutex_unlock(&log_lock);
     }
     dm_haptics_send(updates, count);
+    pthread_mutex_unlock(&g_vib_lock);
 }
 HLE_FORCE("_ZN2nn3hid20IsVibrationPermittedEv", "vibration permission: enabled and an output available", unsigned, h_hid_VibPermit, void) { return dm_haptics_available() != 0; }
 // Games can cache handles once at startup, before GameController routes the pad's haptics (Unicorn Overlord kept an empty answer and sent every value to handle 0).
 // On Horizon handles are computed from npad id and style (libnx _hidGetVibrationDeviceHandles); vib_send checks for an output at each send.
-HLE_FORCE("_ZN2nn3hid25GetVibrationDeviceHandlesEPNS0_21VibrationDeviceHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE", "vibration devices of the connected controller",
+HLE_FORCE("_ZN2nn3hid25GetVibrationDeviceHandlesEPNS0_21VibrationDeviceHandleEiRKjNS_4util10BitFlagSetILi32ENS0_12NpadStyleTagEEE", "vibration devices for a controller slot and style",
           int, h_hid_VibHandles, uint32_t *h, int n, const uint32_t *id, uint32_t style) {
-    if (!h || !id || n <= 0 || !(style & style_of(*id)) || !dm_haptics_enabled()) {
+    // Only an explicit pair can be cached independently. A style mask still selects the current controller.
+    uint32_t st = 0;
+    if (id && id_bit(*id)) st = style == STYLE_JOYDUAL && vib_pair_compat() ? STYLE_JOYDUAL : style & style_of(*id);
+    if (!h || !st || n <= 0 || !dm_haptics_enabled()) {
         if (getenv("DM_RUMBLE_LOG") && id) LOG("rumble: game asked for vibration handles of npad %u style %#x: none (connected style %#x, rumble %s)", *id, style, style_of(*id), dm_haptics_enabled() ? "on" : "off");
         return 0;
     }
-    uint32_t st = style_of(*id), base = (*id << 8) | (3u + (uint32_t)__builtin_ctz(st));
+    uint32_t base = (*id << 8) | (3u + (uint32_t)__builtin_ctz(st));
     int single = single_joy(st), count = single ? 1 : n < 2 ? n : 2;
     for (int i = 0; i < count; i++) h[i] = base | (uint32_t)(single ? st == STYLE_JOYRIGHT : i) << 16;
     if (getenv("DM_RUMBLE_LOG")) LOG("rumble: game asked for vibration handles of npad %u style %#x: %d, first %#x", *id, style, count, h[0]);
@@ -1187,6 +1215,13 @@ HLE_FORCE("_ZN2nn3hid14GetMouseStatesEPNS0_10MouseStateEi", "mouse states: 0 ent
 HLE_FORCE("_ZN2nn3hid13GetMouseStateEPNS0_10MouseStateE", "mouse state: not connected (MouseState 0x28 bytes zeroed)", void, h_hid_MouseState, void *s) {
     memset(s, 0, 0x28); ((int64_t *)s)[0] = atomic_fetch_add(&g_sampling, 1) + 1;
 }
+// The same mouse by handle (Switch 2 SDKs; The Witcher 3's Switch 2 Edition, main+0x32f000, right before its first load): the SDK's InitializeMouse(handle) opens the hid service
+// itself, which the host does not serve (abort 0xe15). Handle 0 is the standard mouse, 1 the debug one, as the SDK makes them (utility::GetMouseHandle)
+HLE_FORCE("_ZN2nn3hid14GetMouseHandleEv", "mouse handle: 0, the standard mouse", uint32_t, h_hid_MouseHandle, void) { return 0; }
+HLE_FORCE("_ZN2nn3hid15InitializeMouseERKNS0_11MouseHandleE", "mouse by handle; not provided by the host", void, h_hid_InitMouseH, const uint32_t *h) { (void)h; }
+HLE_FORCE("_ZN2nn3hid13FinalizeMouseERKNS0_11MouseHandleE", "mouse by handle: nothing to release", void, h_hid_FiniMouseH, const uint32_t *h) { (void)h; }
+HLE_FORCE("_ZN2nn3hid14GetMouseStatesEPNS0_10MouseStateEiRKNS0_11MouseHandleE", "mouse states by handle: 0 entries", int, h_hid_MouseStatesH, void *out, int n, const uint32_t *h) { (void)out; (void)n; (void)h; return 0; }
+HLE_FORCE("_ZN2nn3hid13GetMouseStateEPNS0_10MouseStateERKNS0_11MouseHandleE", "mouse state by handle: not connected (MouseState 0x28 bytes zeroed)", void, h_hid_MouseStateH, void *s, const uint32_t *h) { (void)h; h_hid_MouseState(s); }
 HLE_FORCE("_ZN2nn3hid18InitializeKeyboardEv", "keyboard; not provided by the host", void, h_hid_InitKbd, void) {}
 HLE_FORCE("_ZN2nn3hid16GetKeyboardStateEPNS0_13KeyboardStateE", "keyboard state: not connected (KeyboardState 0x30 bytes zeroed)", void, h_hid_KbdState, void *s) {
     memset(s, 0, 0x30); ((int64_t *)s)[0] = atomic_fetch_add(&g_sampling, 1) + 1;
@@ -1304,7 +1339,10 @@ HLE_FORCE("_ZN2nn3hid34ResetSixAxisSensorFusionParametersERKNS0_19SixAxisSensorH
 HLE_FORCE("_ZN2nn3hid41IsFirmwareUpdateAvailableForSixAxisSensorERKNS0_19SixAxisSensorHandleE", "six-axis sensor firmware update: none", unsigned, h_hid_SixFw, const uint32_t *h) { (void)h; return 0; }
 // GetActual returns the sanitized guest value accepted by the host, before output-device adaptation.
 HLE_FORCE("_ZN2nn3hid22GetVibrationDeviceInfoEPNS0_19VibrationDeviceInfoERKNS0_21VibrationDeviceHandleE", "vibration: linear resonant actuator, left or right", void, h_hid_VibInfo, uint32_t *info, const uint32_t *h) {
-    int m = 0, on = h && vib_valid(*h, &m) != 0; info[0] = on ? 1 : 0; info[1] = on ? 1 + m : 0;
+    int m = -1;
+    if (h && (*h & 0xff) == 5 && vib_pair_compat()) m = vib_channel(*h);
+    else if (h) vib_valid(*h, &m);
+    info[0] = m >= 0; info[1] = (uint32_t)(m + 1);
 }
 // The SDK's own call reaches the hid service (a null read in hid::detail::IsVibrationDeviceMounted; Super Mario Odyssey asks for each handle of a controller).
 // On Horizon a device is mounted when the npad's connected controller has that style and an actuator on that side: here, when the handle names a channel of the npad's controller (vib_valid), routed or not

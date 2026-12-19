@@ -42,7 +42,7 @@ main/java/dev/nxnative/android/DriverFetch.java	Mr. Purple Turnip
 main/java/dev/nxnative/android/DriverFetch.java	whitebelyash Turnip CI
 main/java/dev/nxnative/android/DriverFetch.java	Weab-chan Freedreno CI
 main/java/dev/nxnative/android/DriverFetch.java	GameHub Adreno 8xx
-main/java/dev/nxnative/android/DriverFetch.java	StevenMXZ Qualcomm 891.14 (recommended) and Turnip
+main/java/dev/nxnative/android/DriverFetch.java	StevenMXZ Qualcomm and Turnip
 main/java/dev/nxnative/android/DriverFetch.java	GitHub rate limit, try again later
 main/java/dev/nxnative/android/DriverFetch.java	GitHub answered HTTP 
 main/java/dev/nxnative/android/DriverFetch.java	No network (cannot reach GitHub)
@@ -107,13 +107,12 @@ ondevice/java/dev/nxnative/android/PackService.java	 was kept for this one (know
 ondevice/java/dev/nxnative/android/PackService.java	the pack is complete and its library of 
 ondevice/java/dev/nxnative/android/PackService.java	 on) are recorded done from the pack, nothing is translated
 ondevice/java/dev/nxnative/android/PackService.java	pausing: timeout: Android's daily limit for background work (6 h of dataSync) is reached; 
-ondevice/java/dev/nxnative/android/PackService.java	pausing: refused: Android did not let the job start in the background (
 ondevice/java/dev/nxnative/android/PackService.java	pause asked (from 
 ondevice/java/dev/nxnative/android/PackService.java	 pause: ending the process (the step runs again on Resume)
 ondevice/java/dev/nxnative/android/PackService.java	the tool did not stop within 20 s of the 
 ondevice/java/dev/nxnative/android/PackService.java	 % and not charging
 ondevice/java/dev/nxnative/android/PackService.java	going on after the 
-ondevice/java/dev/nxnative/android/PackService.java	the job's shaders are from another app version: translating them again
+ondevice/java/dev/nxnative/android/PackService.java	checking the previous version’s shaders for reuse
 ondevice/java/dev/nxnative/android/PackService.java	before it goes on
 ondevice/java/dev/nxnative/android/PackService.java	 times before it finished (most likely for memory); 
 ondevice/java/dev/nxnative/android/PackService.java	stopping: the step was ended by Android 

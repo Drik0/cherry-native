@@ -66,8 +66,21 @@ public final class ModImportUi {
      *  storage and {@link ModImporter} never writes into it. {@code progress} and {@code done} are called on the main thread. */
     public static void importFolder(Activity a, Uri tree, File modsRoot, String titleId, String displayName, Map<String, String> gameBuilds, ModPort.GameFiles gameFiles, ProgressUi progress, Callback done) {
         String path = treeToPath(tree);
-        if (path == null) { done.onDone(false, "That folder is not on the phone's storage (a cloud provider, say). Pick one on the phone or its SD card."); return; }
-        File staging = new File(path);
+        File direct = path == null ? null : new File(path);
+        if (direct == null || direct.listFiles() == null) {
+            // (350, issue #16) No path, or one the app cannot list (no All files access, or a maker's own documents provider): copy the tree through the
+            // picker's grant into the cache, as a zip is copied, and import that copy
+            progress.onProgress(0, 0, "Copying the folder…");
+            new Thread(() -> {
+                File tmp = new File(a.getCacheDir(), "mod_tree_" + System.nanoTime());
+                try { copyTree(a, tree, tmp); }
+                catch (IOException | RuntimeException e) { deleteTree(tmp); UI.post(() -> done.onDone(false, "Could not read that folder: " + (e.getMessage() == null ? e.toString() : e.getMessage()))); return; }
+                try { doImport(a, tmp, null, modsRoot, titleId, displayName, gameBuilds, gameFiles, true, progress, done); }   // (true: the copy is deleted once imported)
+                catch (RuntimeException e) { deleteTree(tmp); UI.post(() -> done.onDone(false, "Could not install the mod: " + (e.getMessage() == null ? e.toString() : e.getMessage()))); }
+            }, "peanuts-mod-copy").start();
+            return;
+        }
+        File staging = direct;
         progress.onProgress(0, 0, "Checking free space…");
         // The free-space check walks the whole source tree (ModImporter.freeSpaceProblem → estimateSize), which for a multi-GB romfs mod is real
         // disk I/O: off the UI thread, same as the copy that follows it, never a synchronous stat walk on the main thread
@@ -248,6 +261,33 @@ public final class ModImportUi {
     // ---- the one path-resolution call every picker in this app makes (dev.nxnative.android.PathUtil, package-private upstream), reached the same
     // way dev.peanuts.ui.Upstream does, so this package needs no cross-package access to dev.peanuts.ui.Upstream for just these two calls ----
 
+    /** A picked tree copied through its grant (DocumentsContract) into dst: folders and files, at most 16 GB */
+    public static void copyTree(Activity a, Uri tree, File dst) throws IOException {
+        copyChildren(a, tree, DocumentsContract.getTreeDocumentId(tree), dst, new long[1]);
+    }
+    private static void copyChildren(Activity a, Uri tree, String docId, File dst, long[] total) throws IOException {
+        if (!dst.isDirectory() && !dst.mkdirs()) throw new IOException("cannot make " + dst);
+        Uri kids = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId);
+        try (android.database.Cursor c = a.getContentResolver().query(kids, new String[] {DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE}, null, null, null)) {
+            if (c == null) throw new IOException("the picker lists nothing in that folder");
+            while (c.moveToNext()) {
+                String id = c.getString(0), name = c.getString(1), mime = c.getString(2);
+                if (name == null || name.isEmpty() || name.equals(".") || name.equals("..") || name.contains("/")) continue;
+                File out = new File(dst, name);
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) { copyChildren(a, tree, id, out, total); continue; }
+                try (InputStream in = a.getContentResolver().openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, id)); OutputStream o = new java.io.FileOutputStream(out)) {
+                    if (in == null) throw new IOException("cannot open " + name);
+                    byte[] buf = new byte[1 << 20]; int k;
+                    while ((k = in.read(buf)) > 0) { o.write(buf, 0, k); total[0] += k; if (total[0] > 16L << 30) throw new IOException("that folder is too large"); }
+                }
+            }
+        }
+    }
+    public static void deleteTree(File f) {
+        File[] l = f.listFiles();
+        if (l != null) for (File k : l) deleteTree(k);
+        f.delete();
+    }
     private static String treeToPath(Uri u) { return path("treeToPath", u); }
     private static String documentToPath(Uri u) { return path("documentToPath", u); }
 

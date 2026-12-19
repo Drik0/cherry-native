@@ -32,6 +32,15 @@ def pixel(seed):
     return b'LSLGSP' + struct.pack('<I', len(code)) + code + struct.pack('<I', len(ctl)) + ctl
 
 
+def sage(stage, code=bytes(256)):
+    ctl = bytearray(0xd8)
+    ctl[:8] = uepak.CTL_NVN2
+    struct.pack_into('<I', ctl, 0x44, len(code))
+    ctl[0x56] = stage
+    if stage == 5: struct.pack_into('<3I', ctl, 0x58, 32, 1, 1)
+    return b'Global/Test\0' + inline(code) + inline(ctl)
+
+
 def archive(raw):
     return (struct.pack('<III', 2, 0, 1) + bytes(20) + struct.pack('<II', 0, 1) +
             struct.pack('<QIIBII', 0, len(raw), len(raw), 3, 0, 0) + raw)
@@ -170,6 +179,54 @@ class PrepareShared(unittest.TestCase):
         self.decode.reset_mock()
         self.assertEqual(len(self.publish()), 2)
         self.decode.assert_not_called()
+
+    def test_paired_program_reads_both_mounts(self):
+        base = self.root / 'base' / 'romfs'
+        shared(base, 'Game.utoc', LIB, pixel(1))
+        shared(self.rom, 'Game.utoc', LIB, pixel(2))
+        self.argv[1] = str(base)
+        self.assertEqual(len(self.publish()), 1)   # program zero does not pick up siblings
+        title = '0100ACED00001001'
+        profile = self.profile / 'game.tsv'
+        profile.write_text(profile.read_text().replace(self.profile.name, title))
+        self.profile = self.profile.rename(self.profile.with_name(title))
+        self.marker = self.profile / 'split.tsv'
+        self.main.with_name('main.npdm').write_bytes(npdm(int(title, 16)))
+        os.environ['DM_GAME'] = title
+        split.GAME = split_android.game.load()
+        # A flattened program with a data-only update uses its base executable, but only the update's data.
+        self.assertEqual(len(self.publish()), 1)
+        # Paired program, selected by the same folder lookup as the packer.
+        paired = self.root / 'base/program/1'
+        paired.mkdir(parents=True)
+        self.rom = self.rom.rename(paired / 'romfs')
+        self.main = self.main.parent.rename(paired / 'exefs') / 'main'
+        self.argv[2] = str(self.main)
+        (base.parent / 'exefs').mkdir()
+        (base.parent / 'exefs/main.npdm').write_bytes(npdm(int(title, 16) - 1))
+        (base.parent / 'exefs/main').write_bytes(self.main.read_bytes())
+        os.environ['DM_SPLIT_DUMP'] = str(self.root)
+        self.assertEqual({r[4].split('ShaderArchive')[0] for r in self.publish()},
+                         {'/ue_shaders/', '/program/1/ue_shaders/'})
+        self.assertEqual({r[3] for r in self.publish()}, {'39bded2c92589b48', 'e90e3cb8c17e5da5'})
+        self.argv[1] = str(self.rom)
+        self.assertEqual(len(self.publish()), 1)   # flattened dump
+
+    def test_paired_program_nup(self):
+        from test_nup import two_bases, EDITION, VER
+        archive = two_bases(self.root / 'pair', reverse=True)
+        profile = self.profile / 'game.tsv'
+        profile.write_text(profile.read_text().replace(self.profile.name, f'{EDITION:016X}'))
+        split.GAME = split_android.game.load()
+        stand = self.root / 'picked/game.nup'
+        stand.parent.mkdir()
+        with archive.open('rb') as backing, patch.dict(os.environ, DM_SPLIT_DUMP=str(stand), DM_NUP_FD=f'{backing.fileno()}:{stand}'):
+            base = f'{stand}:update/{VER}/romfs'
+            own = f'{stand}:program/1/romfs'
+            main = f'{stand}:program/1/exefs/main'
+            self.assertEqual(split.program_romfs([base], [main]), {own: 'program/1'})
+            self.assertEqual(split.program_romfs([base, own], [main]), {})
+            self.assertEqual(split.program_romfs([base], [f'{stand}:base/exefs/main']), {})
 
     def test_addon_has_its_own_mount_and_source_prefix(self):
         addon = self.root / 'dlc' / 'addon1'
@@ -328,6 +385,51 @@ class PrepareShared(unittest.TestCase):
         with patch.dict(os.environ, DM_SPLIT_INCOMPLETE='1'):
             self.assertEqual([r[3] for r in self.publish()], ['e90e3cb8c17e5da5'])
         self.assertIn('unreadable\t1\n', self.marker.read_text())
+
+    def test_sage_ray_modules_keep_archive_indices_and_required_siblings(self):
+        vertex = sage(0, struct.pack('<I', 0x461) + bytes(252))
+        rows = [(0, vertex)] + [(f, sage(8)) for f in range(6, 10)] + [(5, sage(5))]
+        n = len(rows)
+        data = struct.pack('<III', 2, 0, n) + bytes(20 * n) + struct.pack('<II', 0, n)
+        payload = bytearray()
+        for fr, raw in rows:
+            data += struct.pack('<QIIB', len(payload), len(raw), len(raw), fr)
+            payload += raw
+        data += bytes(8) + payload
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            kept = split.ue_shaders(data, 'Global')
+        self.assertEqual([r[:2] for r in kept], [('Global#UE0', 'vs'), ('Global#UE5', 'cs')])
+        self.assertEqual(log.getvalue().count('[RED]'), 4)
+        self.assertRegex(log.getvalue(), r'Global: shader 3.*ray.*frequency 8.*left out')
+        pak_file(self.rom / 'Game.pak', [('Global.ushaderbytecode', data)])
+        self.assertEqual({r[4].split('#')[-1] for r in self.publish()}, {'UE0', 'UE5'})
+
+    def test_sage_ray_module_in_iostore_and_inline_shader_map(self):
+        ray, compute = sage(8), sage(5)
+        raw = ray + compute
+        data = struct.pack('<III', 1, 0, 2) + bytes(40) + struct.pack('<I', 1) + GROUP
+        data += struct.pack('<II2Q', 0, 2, 8, 5 | len(ray) << 34)
+        data += struct.pack('<8I', 1, 0, 2, len(raw), len(raw), 2, 0, 1)
+        container(self.rom, 'Game.utoc', [(LIB, data), (GROUP, raw)])
+        self.assertEqual([r[4].split('#')[-1] for r in self.publish()], ['UE1'])
+        table = struct.pack('<I', 2) + bytes(40) + struct.pack('<I', 2)
+        table += inline(ray) + struct.pack('<IB', len(ray), 8) + inline(compute) + struct.pack('<IB', len(compute), 5)
+        kept = []
+        with contextlib.redirect_stdout(io.StringIO()) as log:
+            split.ue_inline_shaders(table, 'Global', kept, 'global')
+        self.assertEqual([r[1] for r in kept], ['cs'])
+        self.assertRegex(log.getvalue(), r'Global: shader at 0x34.*frequency 8.*left out')
+
+    def test_sage_ray_module_requires_consistent_frequency_and_control(self):
+        # UE frequencies 1 and 2 use NVN2 stage bytes 7 and 6. Both remain required.
+        self.assertEqual(split.ue_record('Global', 1, 1, sage(7))[1], 'ms')
+        self.assertEqual(split.ue_record('Global', 2, 2, sage(6))[1], 'ts')
+        # Even a plausible pixel SPH cannot override the ray control byte.
+        ray = sage(8, struct.pack('<I', 0x1462) + bytes(252))
+        for fr, raw in [(8, pixel(1)), (8, sage(5)), (8, sage(9)), (8, sage(8, b'')),
+                        (8, ray[:-1]), (3, ray), (10, ray), (5, sage(7)), (3, sage(1))]:
+            with self.subTest(fr=fr, size=len(raw)), self.assertRaises(SystemExit):
+                split.ue_record('Global', 3, fr, raw)
 
     def test_interleaved_groups_reduce_before_reading_next_group(self):
         raw = pixel(1)
@@ -562,12 +664,58 @@ class PrepareShared(unittest.TestCase):
                 self.assertEqual({r[3] for r in self.publish()}, {'39bded2c92589b48', 'e90e3cb8c17e5da5'})
                 ask.assert_called_once_with(packed(b), len(b))
 
+    def test_small_global_cache_probe_never_reaches_the_guest(self):
+        self.mark_decoder()
+        raw = pixel(1)
+        bogus = bytes(range(256))
+        real = packed(raw)
+        cache = shader_table([(bogus, bytes(259))]) + shader_table([(real, raw)])
+        pak_file(self.rom / 'Game.pak', [('Engine/GlobalShaderCache-X.bin', cache)])
+        def decode(code, size):
+            return (None, True) if code == bogus else (raw, False)
+        with patch.object(split, 'oodle_ask', side_effect=decode) as ask:
+            self.assertEqual([r[3] for r in self.publish()], ['39bded2c92589b48'])
+            ask.assert_called_once_with(real, len(raw))
+
+    def test_short_marked_stream_is_not_discarded(self):
+        self.mark_decoder()
+        tiny = (b'\x8c\x06' + bytes(254), bytes(259))
+        raw = pixel(1)
+        cache = b'cache' + shader_table([tiny]) + shader_table([(raw, raw)])
+        pak_file(self.rom / 'Game.pak', [('Engine/GlobalShaderCache-X.bin', cache)])
+        with patch.object(split, 'oodle_ask', return_value=(None, False)):
+            with self.assertRaisesRegex(SystemExit, 'decoder refused'):
+                self.publish()
+            self.assertFalse(self.marker.exists())
+
+    def test_shader_decoder_error_keeps_location_on_first_line(self):
+        self.mark_decoder()
+        raw = pixel(1)
+        cache = shader_table([(packed(raw), raw)])
+        pak_file(self.rom / 'Game.pak', [('Engine/GlobalShaderCache-X.bin', cache)])
+        err = split.DecoderServiceError('[RED] decoder stopped\ntrace')
+        with patch.object(split, 'oodle_supposed', side_effect=err):
+            with self.assertRaisesRegex(split.DecoderServiceError, r'decoder stopped.*GlobalShaderCache-X.bin.*0x[0-9a-f]+\)\ntrace'):
+                self.publish()
+            self.assertFalse(self.marker.exists())
+
+    def test_small_row_in_proven_table_is_still_an_error(self):
+        self.mark_decoder()
+        raw = pixel(1)
+        tiny = (bytes(range(256)), bytes(259))
+        for rows in ([tiny, (raw, raw)], [(raw, raw), tiny]):
+            pak_file(self.rom / 'Game.pak', [('Engine/GlobalShaderCache-X.bin', shader_table(rows))])
+            with patch.object(split, 'oodle_ask', return_value=(None, False)):
+                with self.assertRaisesRegex(SystemExit, 'unreadable'):
+                    self.publish()
+                self.assertFalse(self.marker.exists())
+
     def test_inline_table_lookalikes_do_not_hide_shaders(self):
         self.mark_decoder()
         a, b = pixel(1), pixel(2)
         cache_code = b'\x8c\x86' + zlib.compress(a)
         table = shader_table([(cache_code, a)])
-        metadata_row = shader_table([(b'field', bytes(16))])
+        metadata_row = shader_table([(b'field', bytes(1024))])
         cache = metadata_row + shader_table([(table, table)])   # a byte array around the real table
         pak_file(self.rom / 'Game.pak', [('Engine/GlobalShaderCache-X.bin', cache)])
         metadata = b'export' + struct.pack('<I', 2) + bytes(40) + struct.pack('<II', 2, 0xffff) + b'\x8c\x06'
@@ -616,7 +764,7 @@ class PrepareShared(unittest.TestCase):
         real = packed(raw)
         candidate = b'\x8c\x06' + shader_table([(real, raw)])
         other = b'other field'
-        table = shader_table([(candidate, bytes(2048)), (other, bytes(64))])
+        table = shader_table([(candidate, bytes(2048)), (other, bytes(1024))])
         package = zen('geometrycollection', table)
         container(self.rom, 'Game.utoc', [(chunk_id(7, 1), package)], names=['Content/Geometry.uasset'])
         for reply in (None, bytes(2048)):
@@ -625,7 +773,7 @@ class PrepareShared(unittest.TestCase):
                 rows = self.publish()
                 self.assertEqual([(r[3], r[4].split('#')[-1]) for r in rows],
                                  [('39bded2c92589b48', f'UE{package.index(real):x}')])
-                self.assertEqual([c.args for c in ask.call_args_list], [(candidate, 2048), (other, 64), (real, len(raw))])
+                self.assertEqual([c.args for c in ask.call_args_list], [(candidate, 2048), (other, 1024), (real, len(raw))])
 
     def test_export_with_one_unfamiliar_compressed_row(self):
         self.mark_decoder()

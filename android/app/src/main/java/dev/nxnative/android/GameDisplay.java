@@ -95,6 +95,9 @@ final class GameDisplay {
     // factor through DM_RES_SCALE, the Upscaler at the present (DM_VK_PRESENT_SCALE: the reduced picture back to the output size; at 1.0x a sharpening pass), VRS on the
     // generic per-pass path (#607: DM_VK_VRS with DM_VK_VRS_PASSES=light / wide chosen by the host), off by default
     static final int KIND_S1 = 1, KIND_S2 = 2;
+    /** 350: Switch 2 games with a resolution or picture solution of their own (Ocarina of Time's scene overlays; the wide-picture gates of Donkey Kong Bananza, Mario Kart
+     *  World and Mario Tennis Fever): the host render-target scale (DM_RES_SCALE) stays off for them */
+    static final java.util.Set<String> OWN_RES = new java.util.HashSet<>(java.util.Arrays.asList("0400486024DEC000", "040074A01BF12000", "0400C3F00006E000", "0400D4201C6EA000"));
     static int kind(String id) { return on(Profile.of(id)) ? KIND_S2 : KIND_S1; }
     static final String[] S1_FACTORS = {"0.25", "0.5", "0.75", "1", "1.25", "1.5", "2"};   // ResScale.VALUES: the host's vkrs_parse
     static final String[] S1_UPSCALERS = {"sgsr1", "fsr1", "fxaa", "bilinear"}, S1_UPSCALER_NAMES = {"SGSR1", "FSR1", "FXAA", "Bilinear"};
@@ -239,7 +242,10 @@ final class GameDisplay {
         // 326: below 1x the host's render-target scale is not used on Switch 2: it scaled a handful of passes per frame and left ~90 at 1x, and its per-draw checks
         // raised recording time (Poco F5 Ocarina 0.5x: 26.8 -> 18.5 fps, replay 31 -> 42 ms; Mario Kart World alike). A game with scene overlays draws its 3D scene
         // smaller itself (fixed_025 .. fixed_075, HUD at full size); above 1x the host scale stays (no overlay goes above 1.0x)
-        rs = null;   // 341: the Asterwake engine has no host render-target scale: the scene overlays alone
+        // 350: the host render-target scale is back in the Switch 2 engine (vka_resscale.inc, ported from the Switch 1 engine), for games WITHOUT their own palette only:
+        // a palette game (Ocarina of Time, Mario Kart World and the other scene_res games) keeps its scene overlays and never gets DM_RES_SCALE (the host also refuses it
+        // when a scene_res overlay is mounted: vka_rs_init). Opt-in through the factor below 1x; unverified on Switch 2 since 326 measured it slower on palette games
+        if (palette) rs = null;
         if (palette) { p.overlay = overlayName(v < 1.0 ? factor : "1"); if (rs != null) p.env.add(rs); }   // 341: one overlay set for both windows (the palette scales the window's own scene)   // 324: Mode gives the window (720p / 1080p), the factor scales it all through the host   // EVOLVED: 273 — Dock: its own overlays (the console ResolutionParam raised: 1920x1080)
         else if (rs != null) p.env.add(rs);
         int u = upscalerIndex(upscaler);
@@ -405,6 +411,9 @@ final class GameDisplay {
         env.removeIf(l -> l.startsWith("DM_OPMODE=") || l.startsWith("DM_GRAPHICS_SCALE=") || l.startsWith("DM_WINDOW_SIZE=") || l.startsWith("DM_ROMFS_OVERLAY=") || l.startsWith("DM_RES_SCALE=")
                 || l.startsWith("DM_VK_NDSR=") || l.startsWith("DM_VK_FSR=") || l.startsWith("DM_VK_PRESENT_NEAREST=") || l.startsWith("DM_VK_VRS") || l.startsWith("DM_VK_OOT_HOTPASS_VRS="));   // (DM_VK_VRS* covers DM_VK_VRS_COVERAGE)
         env.addAll(p.env);
+        // 350: games with their own resolution or picture solution (scene overlays, the wide-picture camera and HUD gates: oot_wide.c, dkb_wide.c, mkw_wide.c, mtf_wide.c)
+        // never take the host render-target scale: DM_RES_SCALE dropped and DM_RES_SCALE_OFF=1 (the host then refuses one set by hand too: vka_resscale.inc vka_rs_init)
+        if (OWN_RES.contains(id.toUpperCase(java.util.Locale.ROOT))) { env.removeIf(l -> l.startsWith("DM_RES_SCALE=") || l.startsWith("DM_RES_SCALE_OFF=")); env.add("DM_RES_SCALE_OFF=1"); }
         String note = p.note;
         if (p.overlay != null) {
             File ov = SceneRes.overlay(packScenes, packDir, p.overlay);
@@ -439,6 +448,9 @@ final class GameDisplay {
         e.apply();
         return line;
     }
+
+    /** The running game can be switched to Docked (CtrlScreen): its Mode is the Switch 1 kind's, is Handheld now and the game does not need it */
+    static boolean canDock(Context c, String id) { return id != null && !on(Profile.of(id)) && ScreenMode.fixed(id) == null && HANDHELD.equals(s1Mode(Prefs.of(c), id)); }
 
     private static void choose(Context c, String title, String[] labels, int cur, java.util.function.IntConsumer pick) {
         new AlertDialog.Builder(c).setTitle(title).setSingleChoiceItems(labels, cur, (d, w) -> { pick.accept(w); d.dismiss(); }).setNegativeButton(Tx.s(R.string.common_cancel), null).show();

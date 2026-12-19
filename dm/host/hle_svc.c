@@ -20,7 +20,8 @@
 // about 4.2 GB in total; on iOS without the "extended virtual addressing" entitlement a single reservation can be at most 6 GB
 // (read on a real device: 6 GB succeeds, 7 GB fails), so it cannot be made any wider --
 // with an 8 GB reservation, builds from developer accounts that cannot sign that entitlement (free accounts) would exit at this step.
-#define RESERVE DM_GAME_MEM_RESERVE   // SMBW: the heap needs only 1.47 GB, so the block stays at 5 GB (the total proven on a real device; a single 6 GB block can be reserved, but Metal etc. still need address space)
+#define DM_SWITCH_ALIAS_ANDROID ((size_t)0x1000000000)   // 64 GB: a Switch's alias region, what fits the Android guest block's 39-bit user space (mem_init_once)
+#define RESERVE DM_GAME_MEM_RESERVE  // SMBW: the heap needs only 1.47 GB, so the block stays at 5 GB (the total proven on a real device; a single 6 GB block can be reserved, but Metal etc. still need address space)
 static uint8_t *g_as;              // ASLR region base = the whole block
 static size_t g_reserve;           // its size: RESERVE, or more with a DM_ALIAS_SIZE alias region
 static uint8_t *g_heap; static _Atomic size_t g_heap_cur; static size_t g_heap_cap;
@@ -35,6 +36,11 @@ void dm_guest_heap_range(uint64_t *base, size_t *open_len) {
     if (open_len) *open_len = g_heap ? atomic_load(&g_heap_cur) : 0;
 }
 static uint8_t *g_alias; static size_t g_alias_cap;
+// The alias region as this run has it (guest address and size; 0 / 0 before the block is reserved): its size is the run's, not the profile's mem_alias (DM_ALIAS_SIZE, the console's 64 GB)
+void dm_guest_alias_range(uint64_t *base, size_t *cap) {
+    if (base) *base = (uint64_t)(uintptr_t)g_alias;
+    if (cap) *cap = g_alias ? g_alias_cap : 0;
+}
 static _Atomic uint64_t *g_alias_bits;   // alias region page bitmap (alias_pages)
 static uint64_t *g_alias_exposed;   // one bit per host page ever opened; protected by g_map_lock
 static uint8_t *g_stack; static size_t g_stack_cap;
@@ -44,6 +50,14 @@ int dm_guest_as_contains(uintptr_t a) { uintptr_t b = (uintptr_t)g_as; return g_
 // Guest RAM the graphics layer may back with GPU memory (dm/gfx/vk_android, placed Vulkan memory at the guest addresses): the regions whose pages are opened and given back here,
 // each page range before it is opened, and the give-back. The replay runs the host's page replacement while it excludes overlapping placements.
 __attribute__((weak)) void dm_gfx_guest_region(void *base, size_t size, const char *name) { (void)base; (void)size; (void)name; }
+#if PLAT_ANDROID
+static int g_alias_trial;
+static int fresh_alias_enabled(size_t pg) {
+    const char *saver = getenv("DM_VK_RAM_SAVER"), *trial = getenv("DM_MEM_ALIAS_TRIAL");
+    return pg == 4096 && saver && !strcmp(saver, "2") && (!trial || !strcmp(trial, "1"));
+}
+extern int dm_gfx_fresh_alias(uintptr_t lo, size_t n) __attribute__((weak));
+#endif
 __attribute__((weak)) int dm_gfx_guest_open(void *lo, size_t n) { return mprotect(lo, n, PROT_READ | PROT_WRITE); }
 __attribute__((weak)) int dm_gfx_guest_release(uintptr_t lo, uintptr_t hi, int (*replace)(uintptr_t, uintptr_t)) { return replace(lo, hi); }
 static void *alias_windows_thread(void *arg);
@@ -114,13 +128,29 @@ static void mem_init_once(void) {
     // DM_ALIAS_SIZE=<bytes>: an alias region of that size instead of the profile's, the heap and stacks as they are; the block grows with it. A Switch-sized one (64 GB) holds what
     // a game reserves unchanged, for measuring its address regions on the Mac (the NSP script's heap check); an iPhone has no room for more than the profile's
     size_t alias = DM_GAME_MEM_ALIAS;
+    int console_alias = 0;
 #ifndef DM_GENERIC_HOST
     const char *as = getenv("DM_ALIAS_SIZE");
     if (as && *as) { alias = (size_t)strtoull(as, NULL, 0); if (alias < 0x10000000 || (alias & (pg - 1))) die("DM_ALIAS_SIZE %s: at least 256 MB, in whole host pages", as); }
+#if PLAT_ANDROID
+    // 350, from nxnative's Mac rule (docs/reference/memory.md, "The Mac's alias region is the Switch's 64 GB"): a profile made with the iPhone's layout (mem_alias of a few GB, a
+    // heap far below its app_pool) was only run on a Mac, whose host reserves the console's alias region instead. Games lay their address regions out for that much: with the
+    // profile's 4.375 GB, Resident Evil 4 (RE Engine) read a null region at launch (sig=11 addr=0x10 right after nnMain, GitHub issue #9). On Android the guest block sits at a
+    // fixed 0x4000000000 in a 512 GiB user space, so a 64 GB alias region fits; it is address space, not memory (the app pool bounds what is mapped). Profiles laid out for
+    // Android (heap at least half the pool: Bananza, Ocarina of Time, Mario Kart World) keep their layout; DM_ALIAS_SIZE still wins
+    else if (RESERVE - DM_GAME_MEM_ALIAS - DM_GAME_MEM_STACK - 0x10000000 < (size_t)DM_GAME_APP_POOL / 2 && DM_GAME_MEM_ALIAS < DM_SWITCH_ALIAS_ANDROID)
+        { alias = DM_SWITCH_ALIAS_ANDROID; console_alias = 1; }
+#endif
 #endif
     g_reserve = RESERVE - DM_GAME_MEM_ALIAS + alias;
     // On Android at a fixed address on a 64 GiB boundary, at least 2 MiB-aligned, so the regions start where placed Vulkan memory can be mapped (plat_android.c, dm/gfx/vk_android)
     g_as = plat_mem_reserve(g_reserve);
+    if (!g_as && console_alias) {   // no room for the console's region: the profile's, as before
+        LOG("[RED] guest AS: no room for a %#llx alias region, the profile's %#llx instead", (unsigned long long)alias, (unsigned long long)DM_GAME_MEM_ALIAS);
+        alias = DM_GAME_MEM_ALIAS; console_alias = 0; g_reserve = RESERVE; g_as = plat_mem_reserve(g_reserve);
+    }
+    if (console_alias) LOG("guest AS: the console's alias region (%#llx) for a profile of the iPhone's layout (mem_alias %#llx; DM_ALIAS_SIZE sets another)",
+                           (unsigned long long)alias, (unsigned long long)DM_GAME_MEM_ALIAS);
     if (!g_as) die("reserve guest AS (%#llx bytes, errno %d)", (unsigned long long)g_reserve, errno);
     // Fixed partition (all inside the reserved block): alias 2.875 GB, stack 256 MB, heap the remaining 1.625 GB.
     // In newer SDKs the AddressRegionManager always takes 0x3fe00000 (~1 GB) at the start of the alias region as its node area (sdk 0x134728) before handing out regions; with a 512 MB alias region the very first AllocateAddressRegion fails (0x1803).
@@ -138,6 +168,9 @@ static void mem_init_once(void) {
 #endif
     LOG("guest AS %p +%#llx  heap %p alias %p stack %p", g_as, (unsigned long long)g_reserve, g_heap, g_alias, g_stack);
     dm_gfx_guest_region(g_heap, g_heap_cap, "heap"); dm_gfx_guest_region(g_alias, g_alias_cap, "alias");
+#if PLAT_ANDROID
+    g_alias_trial = fresh_alias_enabled(pg);
+#endif
     const char *aw = getenv("DM_ALIAS_WINDOWS");
     if (aw && atoi(aw) > 0) { pthread_t th; if (!pthread_create(&th, NULL, alias_windows_thread, (void *)(uintptr_t)atoi(aw))) pthread_detach(th); }
     const char *rf = getenv("DM_REGIONS");
@@ -634,9 +667,60 @@ static void ue_region(uint64_t *r, int param) {
     LOGQ(mem, "[mem] Unreal's engine region: %.2f GB asked, %.2f GB of address space, what the alias region has room for", r[param] / 1073741824.0, cap / 1073741824.0);
     r[param] = r[1] = cap;
 }
+// (350: ported from upstream nxnative; on Android the alias region is the profile's mem_alias, so this is what lets a 60 GB container fit at all)
+// ---- Monolith's 60 GB allocator ----
+// Monolith's Switch 2 games (Xenoblade Chronicles 2, 3, X) pass 60 GB (0xf00000000) in x0 to their allocator initializer, which reserves that region via nn::os::AllocateAddressRegion,
+// probes physical memory in 1 MB steps up to that size, stores it as the container's capacity, and bumps a 4 GB + 128 KB first arena inside it. Mac (128 GB Switch 2 alias) keeps the
+// untouched 60 GB per container (XC2 SW2 calls it twice, reserving 120 GB). On entitled iOS (16 GB probed alias for single-container games, 34 GB alias for XC2 SW2's two containers),
+// OBS_MONOLITH_REGION replaces mov x0,#0xf00000000 without replaying it and sizes each container from alias_room() divided across the remaining call sites, keeping the 4 GB first arena
+// untouched and leaving STDALLOC_LATER (256 MB) for the separate 64 MB region.
+#define MONOLITH_REGION_ORIG UINT64_C(0xf00000000)   // 60 GB
+#define MONOLITH_FIRST_ARENA UINT64_C(0x100020000)   // 4 GB + 128 KB
+static _Atomic int g_monolith_calls;
+static _Atomic uint64_t g_monolith_reserved;
+static void monolith_region(uint64_t *r, int param) {
+    int total = param > 0 ? param : 1;
+    int idx = atomic_fetch_add(&g_monolith_calls, 1);
+    int remaining = total > idx ? total - idx : 1;
+    uint64_t room = alias_room();
+    // Fallback if SDK region gates did not record earlier containers in g_rgn (e.g. unit tests or unrecognized SDK).
+    if (idx > 0) {
+        pthread_mutex_lock(&g_rgn_lock);
+        int nrgn = g_nrgn;
+        pthread_mutex_unlock(&g_rgn_lock);
+        if (nrgn == 0) {
+            uint64_t prev = atomic_load(&g_monolith_reserved);
+            room = room > prev ? (room - prev) & ~0x1ffffffull : 0;
+        }
+    }
+    if (room >= MONOLITH_REGION_ORIG * (uint64_t)remaining) {
+        r[0] = MONOLITH_REGION_ORIG;
+        atomic_fetch_add(&g_monolith_reserved, MONOLITH_REGION_ORIG);
+        LOGQ(mem, "[mem] Monolith allocator region: keeping native 60.00 GB (container %d/%d, %.2f GB alias room)",
+            idx + 1, total, room / 1073741824.0);
+        return;
+    }
+    uint64_t cap = (room / (uint64_t)remaining) & ~0x1ffffffull;
+    if (cap > MONOLITH_REGION_ORIG) cap = MONOLITH_REGION_ORIG;
+    if (cap <= MONOLITH_FIRST_ARENA + (256ULL << 20))
+        LOGQ(mem, "[RED] [mem] Monolith allocator region: %.2f GB alias room (%d container%s -> %.2f GB each) leaves too little room beyond the 4.00 GB first arena (requires increased-memory-limit on iOS or a larger DM_ALIAS_SIZE)",
+            room / 1073741824.0, total, total == 1 ? "" : "s", cap / 1073741824.0);
+    else if (cap <= DM_GAME_APP_POOL)
+        LOGQ(mem, "[RED] [mem] Monolith allocator region: %.2f GB does not exceed the %.2f GB application pool (the startup physical-memory probe needs more alias room)",
+            cap / 1073741824.0, DM_GAME_APP_POOL / 1073741824.0);
+    if (!cap) {
+        r[0] = MONOLITH_REGION_ORIG;
+        return;
+    }
+    r[0] = cap;
+    atomic_fetch_add(&g_monolith_reserved, cap);
+    LOGQ(mem, "[mem] Monolith allocator region: 60.00 GB asked -> %.2f GB of address space (container %d/%d, %.2f GB alias room)",
+        cap / 1073741824.0, idx + 1, total, room / 1073741824.0);
+}
 __attribute__((constructor)) static void regions_attach(void) {
     gate_obs_set(OBS_REGION_ASK, region_ask); gate_obs_set(OBS_REGION_GOT, region_got); gate_obs_set(OBS_REGION_FREE, region_free);
     gate_obs_set(OBS_STDALLOC_INIT, stdalloc_init); gate_obs_set(OBS_UE_REGION, ue_region);
+    gate_obs_set(OBS_MONOLITH_REGION, monolith_region);
 }
 // Pages set in a bitmap's bits [lo, hi), a word at a time: a 62 GB region is 16 million pages, counted under g_map_lock, which every MapPhysicalMemory takes
 static uint64_t bits_set(_Atomic uint64_t *b, uint64_t lo, uint64_t hi) {
@@ -699,19 +783,16 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
         // os::ResultOutOfMemory and aborts on anything else; Donkey Kong Country: Tropical Freeze finds its heap size by a binary search between 3 and 6 GB, which needs the error back
         if (size > g_heap_cap) { LOG("SetHeapSize OOM: req %#zx > cap %#zx", size, g_heap_cap); regs[0] = 0xD001; return 0; }
         pthread_mutex_lock(&g_map_lock);
-        size_t previous = g_heap_cur, image = image_bytes();
+        size_t previous = g_heap_cur;
         if (size < previous && map_source_busy((uintptr_t)g_heap + size, previous - size)) {
             pthread_mutex_unlock(&g_map_lock); regs[0] = 0xD401; return 0;
         }
-        if (image > APP_POOL || size > APP_POOL - image) {   // ResultLimitReached; games retry in 2 MB decrements
-            // Logged once (Mario's retries would repeat it): a game that sizes its heap as pool − used memory and does not retry stops here when its modules are larger than the used memory reported
-            // (profile mem_used; the NSP script's probe boot reads this line, and sets mem_used when no SetHeapSize succeeds afterwards)
-            static int once; if (!once++) LOG("[mem] SetHeapSize %#zx + modules %#zx > app pool %#llx (used memory reported %#llx + bss %#zx)", size, image_bytes() - big_bss_bytes(),
-                                              (unsigned long long)APP_POOL, (unsigned long long)DM_GAME_MEM_USED, big_bss_bytes());
-            pthread_mutex_unlock(&g_map_lock); regs[0] = 0x10801; return 0;
-        }
-        uint64_t charged = (uint64_t)DM_GAME_MEM_USED + big_bss_bytes() + atomic_load(&g_alias_mapped);
-        if (DM_GAME_MEM_MAP_LIMIT && (charged > APP_POOL || size > APP_POOL - charged)) {
+        // 350, from nxnative: the request is charged against the pool less the used memory GetInfo reports beside the heap (profile mem_used, the giant bss, and the alias
+        // mappings under mem_map_limit), one figure, as Horizon does. The module image was charged here instead, above what GetInfo reports: a game that asks for total − used
+        // and does not retry was refused and aborted (Elden Ring: 0x233c00000 + its 85 MB of modules > the 9 GB pool, nn::diag abort at main+0x17ffff8 right after nnosInitialize)
+        uint64_t used = (uint64_t)DM_GAME_MEM_USED + big_bss_bytes() + (DM_GAME_MEM_MAP_LIMIT ? (uint64_t)atomic_load(&g_alias_mapped) : 0);
+        if (used > APP_POOL || size > APP_POOL - used) {   // ResultLimitReached; games retry in 2 MB decrements
+            static int once; if (!once++) LOG("[mem] SetHeapSize %#zx > app pool %#llx less used memory %#llx (modules %#zx)", size, (unsigned long long)APP_POOL, (unsigned long long)used, image_bytes() - big_bss_bytes());   // logged once (Mario's retries would repeat it)
             pthread_mutex_unlock(&g_map_lock); regs[0] = 0x10801; return 0;
         }
         int rc = 0;
@@ -889,7 +970,17 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
             unsigned history = alias_history_begin(mlo, mhi, commit);
 #endif
             if (commit) {
-                if (dm_gfx_guest_open((void *)mlo, mhi - mlo)) {
+                int opened = 0;
+#if PLAT_ANDROID
+                // Only pristine physical mappings qualify. No existing page, exposed sibling or source of a live mapping.
+                if (g_alias_trial && size >= 65536 && (uint64_t)changed == size && dm_gfx_fresh_alias &&
+                    !map_source_busy(lo, size)) {
+                    int64_t first, last;
+                    bits_span(g_alias_exposed, off >> 12, (off + size) >> 12, &first, &last);
+                    if (first < 0) opened = dm_gfx_fresh_alias(lo, size);
+                }
+#endif
+                if (opened < 0 || (!opened && dm_gfx_guest_open((void *)mlo, mhi - mlo))) {
                     int err = errno; maps_red("MapPhysicalMemory mprotect", mlo, mhi - mlo, err);
                     die("SVC %#x mprotect %p+%#zx errno=%d", num, (void *)a, size, err);
                 }
@@ -938,7 +1029,12 @@ uint64_t svc_dispatch(int num, uint64_t *regs, uint64_t orig_addr) {
     case 0x29: {  // GetInfo(out*, id, handle, subid) → x1 = value
         uint64_t id = regs[1], v = 0;
         switch (id) {
-        case I_CoreMask: v = 7; break;
+        // The cores the NPDM allows the process (profile core_mask; cores 0-2 without the key). A game sizes per-core tables from the highest core here and indexes them with
+        // GetCurrentProcessorNumber, which answers the core a thread asked for: a smaller mask than the NPDM's makes those writes land past the table
+#ifndef DM_GAME_CORE_MASK
+#define DM_GAME_CORE_MASK 7ull
+#endif
+        case I_CoreMask: v = DM_GAME_CORE_MASK; break;
         case I_PriorityMask: v = 0; break;
         case I_AliasAddr: v = (uint64_t)g_alias; break;   case I_AliasSize: v = g_alias_cap; break;
         case I_HeapAddr:  v = (uint64_t)g_heap;  break;   case I_HeapSize:  v = g_heap_cap;  break;

@@ -39,6 +39,7 @@ enum { J_SUB = 1, J_PRESENT, J_FORGET, J_WAIT, J_PROG_FORGET };
 typedef struct {
     int kind;
     uint64_t serial, fence, frame; int origin_ll;   // J_SUB: the queue, its window origin, the fence reserved for it, the game's frame when it submitted; J_WAIT: the queue, the fence it waits for
+    uint64_t prog_serial;                        // J_PROG_FORGET: the serial the finalize retires, or 0 (mtl_prog_forget)
     const uint8_t **h; int nh;                   // J_SUB: the command handles, in order
     qs_wsnap *ws; int nws;                       // J_SUB: what the syncs of its WAIT_SYNC records held when it was submitted
     int w0done, w0kind; volatile uint32_t *w0word; uint32_t w0mode, w0value; uint64_t w0fence;   // J_SUB: its first wait, when no event signal comes before it (qs_sub.w0kind)
@@ -47,7 +48,8 @@ typedef struct {
 enum { NJOB = 256 };
 static job_t g_q[NJOB]; static uint64_t g_qin, g_qout, g_pres_in, g_pres_out;   // jobs queued / done; presents queued / done
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_cv = PTHREAD_COND_INITIALIZER;
-static int g_on = -1, g_frames = 1, g_up;
+static int g_on = -1, g_frames = 1, g_up, g_worker_wait, g_prod_wait;
+static inline int mali_worker_opt_on(void) { return V.mali_staging && VKA_ENV("DM_VK_MALI_WORKER_OPT", 0) != 0; }
 // The submission being gathered on the game's thread (the host submits under its own lock: one at a time)
 static job_t g_cur; static int g_cur_cap, g_in_sub; static uint64_t g_pend_serial; static int g_pend_origin;
 
@@ -297,11 +299,11 @@ static void *worker_main(void *arg) {
         for (;;) {
             if (g_qout != g_qin) { j = g_q[g_qout % NJOB]; have = 1; break; }
             int parked = qon && qs_parked(&g_qs);
-            if (!parked) { pthread_cond_wait(&g_cv, &g_mu); continue; }
+            if (!parked) { g_worker_wait++; pthread_cond_wait(&g_cv, &g_mu); g_worker_wait--; continue; }
             if (g_kick) break;
             // Parked with nothing to replay: a word may change through a plain store to mapped pool memory, and the park time runs: looked at every millisecond
             struct timespec dl; clock_gettime(CLOCK_REALTIME, &dl); dl.tv_nsec += 1000000; if (dl.tv_nsec >= 1000000000) { dl.tv_sec++; dl.tv_nsec -= 1000000000; }
-            pthread_cond_timedwait(&g_cv, &g_mu, &dl);
+            g_worker_wait++; pthread_cond_timedwait(&g_cv, &g_mu, &dl); g_worker_wait--;
             break;
         }
         g_kick = 0;
@@ -335,7 +337,7 @@ static void *worker_main(void *arg) {
             vka_rp_queue_forget(j.serial);
         } else if (j.kind == J_PROG_FORGET) {   // the program's address (job_t.serial); a park still open is released first, as for a queue finalized
             if (qon) { qs_force_all(&g_qs, QS_WHY_PROG); qs_publish(); }
-            vka_rp_prog_forget((const prog_t *)(uintptr_t)j.serial);
+            vka_rp_prog_forget((const prog_t *)(uintptr_t)j.serial, j.prog_serial);
         }
         uint64_t t2 = wns(); g_busy_ns += t2 - t1; if (j.kind == J_SUB) { g_sub_ns += t2 - t1; atomic_fetch_add_explicit(&g_sub_all, t2 - t1, memory_order_relaxed); atomic_fetch_add_explicit(&g_sub_cpu_all, thread_cpu_ns() - c1, memory_order_relaxed); }
         if (j.kind == J_PRESENT && j.ticket % 300 == 0) {
@@ -345,7 +347,8 @@ static void *worker_main(void *arg) {
             if (qon) qs_stats(j.ticket); }
         pthread_mutex_lock(&g_mu);
         g_qout++; if (j.kind == J_PRESENT) g_pres_out++;
-        pthread_cond_broadcast(&g_cv);
+        if (!mali_worker_opt_on()) pthread_cond_broadcast(&g_cv);
+        else if (g_prod_wait) pthread_cond_signal(&g_cv);
         pthread_mutex_unlock(&g_mu);
     }
     return NULL;
@@ -362,10 +365,11 @@ static int up(void) {
 static void push(const job_t *j) {
     uint64_t t0 = wns();
     pthread_mutex_lock(&g_mu);
-    while (g_qin - g_qout >= NJOB || (j->kind == J_PRESENT && g_pres_in - g_pres_out >= (uint64_t)g_frames)) pthread_cond_wait(&g_cv, &g_mu);
+    while (g_qin - g_qout >= NJOB || (j->kind == J_PRESENT && g_pres_in - g_pres_out >= (uint64_t)g_frames)) { g_prod_wait++; pthread_cond_wait(&g_cv, &g_mu); g_prod_wait--; }
     { uint64_t w = wns() - t0; g_room_ns += w; atomic_fetch_add_explicit(&g_room_all, w, memory_order_relaxed); }
     g_q[g_qin % NJOB] = *j; g_qin++; if (j->kind == J_PRESENT) g_pres_in++;
-    pthread_cond_broadcast(&g_cv);
+    if (!mali_worker_opt_on()) pthread_cond_broadcast(&g_cv);
+    else if (g_worker_wait) pthread_cond_signal(&g_cv);
     pthread_mutex_unlock(&g_mu);
 }
 
@@ -398,7 +402,7 @@ static void fence_syncs(const uint8_t *p, uint64_t fence, int depth, job_t *j, i
 void mtl_queue_activate(uint64_t serial) { if (up()) g_pend_serial = serial; else { uint64_t f = vka_fp_host(NULL); vka_rp_queue_activate(serial); vka_fp_back(f); } }
 void mtl_set_queue_origin_lower_left(int on) { if (up()) g_pend_origin = on != 0; else vka_rp_set_queue_origin(on); }
 void mtl_queue_forget(uint64_t serial) { if (up()) { job_t j = {J_FORGET}; j.serial = serial; push(&j); } else { uint64_t f = vka_fp_host(NULL); vka_rp_queue_forget(serial); vka_fp_back(f); } }
-void mtl_prog_forget(const prog_t *p) { if (up()) { job_t j = {J_PROG_FORGET}; j.serial = (uint64_t)(uintptr_t)p; push(&j); } else { uint64_t f = vka_fp_host(NULL); vka_rp_prog_forget(p); vka_fp_back(f); } }
+void mtl_prog_forget(const prog_t *p, uint64_t serial) { if (up()) { job_t j = {J_PROG_FORGET}; j.serial = (uint64_t)(uintptr_t)p; j.prog_serial = serial; push(&j); } else { uint64_t f = vka_fp_host(NULL); vka_rp_prog_forget(p, serial); vka_fp_back(f); } }
 void mtl_sub_begin(void) {
     if (!up()) { uint64_t f = vka_fp_host(NULL); vka_rp_sub_begin(0); vka_fp_back(f); return; }   // PEANUTS: inline reserves at commit
     g_in_sub = 1; g_cur.nh = 0;

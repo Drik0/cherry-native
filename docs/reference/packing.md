@@ -446,6 +446,14 @@
 - **Check:** `dm/tools/tests/test_split_boot_nro.py` (registered NROs only, the names, `DM_NRO_DIR` first, the archive's table from the given NROs). On 1.1.1 a split as the phone runs it (one process, targeted, no `DM_NRO_DIR`) makes the profile's four tables byte for byte; on an Odin 3 the phone's Prepare passes the split and its check against the profile.
 - **Found on:** [Mario Tennis Fever](../../dm/games/0400D4201C6EA000/README.md#found-on-this-game) 1.1.1. Applies to every game whose `main` is a boot stub `boot_nro.py` knows.
 
+### A generated shader map omits the selected program's own archives (Android)
+
+- **Symptom:** The split finds shaders in original content and add-ons but misses files beside the selected executable. Cinematic compute programs inside ROUL files can also be absent.
+- **Cause:** The split enumerated the original RomFS and add-ons only. The movie reader handled NDVE alone.
+- **Fix:** Include the paired program's own RomFS under a separate path when its main is selected, including in resume and integrity checks. Rescan generated maps after a translator version change. Read a ROUL v1 file's bounded NDSR pack and the compute programs after it.
+- **Check:** `test_split_shared` exercises a folder, a paired NUP and a data-only update. `test_ndve` checks the movie container.
+- **Found on:** Metroid Prime 4: Beyond, Switch 2 Edition. The mount and movie cases reproduce with synthetic files.
+
 ### Prepare of a Switch 2 Edition's program 1 splits none of its add-ons (Android)
 
 - **Symptom:** on the phone, Prepare of [Kirby and the Forgotten Land - Nintendo Switch 2 Edition](../../dm/games/04004D300C5AE001/README.md#found-on-this-game) from a dump whose `base/` holds program 1's ExeFS (with program 0's RomFS beside it) stops after "Finding the shaders" with "the dump's shaders are not the ones this app knows … (the base game, shader_map.tsv differs)", on every Retry and from the `.nup` as well. `split.log` counts only the base's files ("looking for archives among 9,386 files") and 27,302 shaders: the profile's 93,348 less the 66,046 of add-on `01004D300C5AF001`, which the log never names. BananaNative issue #356.
@@ -513,3 +521,19 @@
 - **Cause:** `read_text` kept fixed byte windows before `redact` matched key lines. The first window could end partway through a value, below the matcher’s 32-hex-digit threshold; the last could start after the key name. Neither fragment was recognized as a key line. Whitespace before a detached value can also keep it inside the bundle’s final byte cap.
 - **Fix:** keep only complete lines at the two read boundaries before redaction, using the byte before the tail to distinguish a complete first line from a fragment. The omitted-byte count includes the discarded fragments; reading stays bounded. Files within the limit and a complete final line without a newline are unchanged.
 - **Found on:** synthetic logs in `dm/tools/tests/test_bug_report.py`, including a key value surviving in the final zip on the old code. No game files or real keys are needed; this is a diagnostic collector finding, not a game-runtime failure.
+
+### An installed mod shows as On and changes nothing (Android)
+
+- **Symptom:** a translation or texture mod is On in the game's Mods & Cheats page and the game starts unmodded; the log has no `[nxlaunch] mods:` line. On a Switch 1 game the `Translating mod shaders` wait never ends.
+- **Cause:** the page keeps the mods in the `mods` folder beside the game (`ModRuntime.modsRoot`), but the start took only their cheats from there. Home's Play and frontends never picked the build with code mods. The packer service had no answer for the launcher's mod shader request, so its wait ran to its 30 minute limit.
+- **Fix:** the start lays the enabled mods' RomFS folders over the game's, first of all overlays (`GameActivity.start`), merged with a frame rate variant's files (`VariantMerge`). A Switch 1 game also gets the mods' add-on files, SD card folder and own shaders. Play uses the build with code mods, or says that it is not ready; the save is backed up before the first start of another build (`SaveStore.beforeNewBuild`). `PackService.modShaders` translates a mod's shaders with the tools of the title's console.
+- **Limits:** the Switch 2 host does not read a mod's own shader library, so models that bring new shaders stay undrawn there. Not yet run on a device.
+- **Check:** `s1/peanuts/tests/test_mod_store.py`, `test_mod_runtime_home.py`, `test_mod_shaders.py`, `test_modded_build.py`.
+- **Found on:** Paper Mario: The Thousand-Year Door (`0100ECD018EBE000`) and Pokémon Violet (`01008F6008C5E000`), issue #26.
+
+### Large compressed files unpacked in memory during shader discovery
+- **Symptom:** the shader step of Prepare ends without a message, or the phone stops it, on a game with a compressed file of several hundred MB outside a pak.
+- **Cause:** `shader_split.py` held a zstd or gzip file's whole unpacked content in memory, and each pool worker loaded its own copy of the kept scan results.
+- **Fix:** output larger than `DM_SPLIT_SPOOL` (256 MB) goes to a temporary file that is mapped and removed (`SPOOL_OUT`, `spooled`, `zstd_blocks`, `ungzip`, `unzs`); kept results share equal byte strings (`ScanCache._open`).
+- **Check:** `python3 dm/tools/tests/test_split_spool.py`.
+- **Found on:** banana-native #815 and #952. Only these parts were ported, 2026-12-19: mapped reads and results kept on disk were here already.

@@ -284,6 +284,7 @@ A pipeline with `SINT` attachments has no variant yet (neither has Metal). The a
 | 0 | stage × 64 + n | the per-draw resources of each stage: n in the translator's order. Stages numbered as NVN does: vertex 0, tess control 1, tess evaluation 2, geometry 3, fragment 4. A compute pipeline uses range 0 |
 | 1 | 0 | `SAMPLED_IMAGE[2^20]`: the NVN texture pool by texture ID. Update-after-bind, partially bound |
 | 1 | 1 | `SAMPLER[4096]`: the NVN sampler pool by sampler ID |
+| 1 | 2 | `STORAGE_IMAGE[2^16]`: the images registered for shader writes, by texture ID |
 | 2 | 0 | `STORAGE_BUFFER`, 128 KiB, a set of its own (Qualcomm's driver never wrote it as set 1 binding 3), bound with set 1 when pool reads are reported: the bitmap of the texture IDs shaders read through the texture pool. Not in the library: the replay adds the code that writes it to every module it makes (`vka_spvpatch.c vka_spv_pool_fb`; [Textures read only through the pool](../docs/reference/rendering.md#textures-read-only-through-the-pool-were-never-made-android)) |
 
 No push constants: NVN2's pushed constants (`c[24]`, 256 bytes) are a uniform buffer like the driver segments.
@@ -307,6 +308,7 @@ Each shader's binding records (`dmsh_vk_bind`) give the kind, the Vulkan descrip
 | `IMG_UBO` reg, off | `STORAGE_IMAGE` / `STORAGE_TEXEL_BUFFER` | the 32-bit image handle the game keeps in uniform slot reg at byte off (low 20 bits the texture ID, with the pool base as `TEX_UBO`'s), bound as `IMG`; Unreal Engine 5 on the Switch 2 keeps its images there ([Images whose handle is in the game's uniform buffer](../docs/reference/shaders.md#images-whose-handle-is-in-the-games-uniform-buffer)) |
 | `TEX_C2A` / `SAMP_C2A` off | arrays, count elements | element k from the c2 handle at byte off + 8 k; `soff` a sampler word ORed into every element |
 | `TEX_POOL` / `SAMP_POOL` | set 1 | nothing per draw: the pools |
+| `IMG_POOL` | set 1 | an image handle picked at run time (2D, 3D, arrays). The registered images are made before the dispatch ([Images picked at run time](../docs/reference/shaders.md#images-picked-at-run-time-on-the-vulkan-replay)) |
 | `GMEM_MAP` | `STORAGE_BUFFER` | the pool table for raw global memory (`DMSH_GMEM_MAP_*`), delta = buffer device address − guest address: the shader goes through `PhysicalStorageBuffer` pointers, so the device needs `bufferDeviceAddress` |
 | `GMEM_LOG` | `STORAGE_BUFFER` | the write log of those stores, cleared per draw or dispatch |
 | `SHARED_SPILL` | `STORAGE_BUFFER` | a compute program's shared memory past `shared_max`: the record's `bytes` per workgroup slice, slices for the dispatch's workgroups (or as many as the replay's spill buffer holds, the dispatch then made in parts) |

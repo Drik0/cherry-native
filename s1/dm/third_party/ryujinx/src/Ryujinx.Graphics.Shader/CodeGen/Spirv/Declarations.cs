@@ -622,6 +622,18 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                 };
             }
 
+            if (context.Definitions.Stage == ShaderStage.Fragment &&
+                !isOutput &&
+                !isPerPatch &&
+                ioVariable == IoVariable.UserDefined &&
+                context.Definitions.IaIndexing &&
+                !hasComponent &&
+                ioDefinition.Location == 0)
+            {
+                DeclareSplitIndexedFragmentInputs(context, varType);
+                return;
+            }
+
             SpvInstruction spvType = context.GetType(varType, IoMap.GetSpirvBuiltInArrayLength(ioVariable));
             bool builtInPassthrough = false;
 
@@ -751,6 +763,56 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                 ? (isOutput ? context.OutputsPerPatch : context.InputsPerPatch)
                 : (isOutput ? context.Outputs : context.Inputs);
             dict.Add(ioDefinition, spvVar);
+        }
+
+        // nxnative: always declare indexed fragment inputs as per-location Input vec4 variables with
+        // their SPH interpolation qualifiers, with no vec4[16] Input or Private array. Static reads
+        // load the single location directly and dynamic reads use OpSwitch in Instructions.cs, which
+        // preserves mixed interpolation modes and avoids materializing a 256-byte thread-stack alloca
+        // in Metal (Apple AGX FB25954515 reads 0.0f from >128 B allocas in fragment discard paths).
+        private static void DeclareSplitIndexedFragmentInputs(
+            CodeGenContext context,
+            AggregateType varType)
+        {
+            int count = IoMap.GetSpirvBuiltInArrayLength(IoVariable.UserDefined);
+            SpvInstruction elemType = context.GetType(varType & ~AggregateType.Array);
+            SpvInstruction elemPtrType = context.TypePointer(StorageClass.Input, elemType);
+            SpvInstruction[] splitInputs = new SpvInstruction[count];
+
+            for (int i = 0; i < count; i++)
+            {
+                ImapPixelType imap = context.Definitions.ImapTypes[i];
+                PixelImap mode = imap.GetFirstUsedType();
+
+                if (mode != PixelImap.Unused &&
+                    ((imap.X != PixelImap.Unused && imap.X != mode) ||
+                     (imap.Y != PixelImap.Unused && imap.Y != mode) ||
+                     (imap.Z != PixelImap.Unused && imap.Z != mode) ||
+                     (imap.W != PixelImap.Unused && imap.W != mode)))
+                {
+                    context.Logger.Log($"Indexed fragment input location {i} has mixed component interpolation modes ({imap.X}, {imap.Y}, {imap.Z}, {imap.W}); using {mode}.");
+                }
+
+                SpvInstruction elemVar = context.Variable(elemPtrType, StorageClass.Input);
+                context.Decorate(elemVar, Decoration.Location, (LiteralInteger)i);
+
+                switch (mode)
+                {
+                    case PixelImap.Constant:
+                        context.Decorate(elemVar, Decoration.Flat);
+                        break;
+                    case PixelImap.ScreenLinear:
+                        context.Decorate(elemVar, Decoration.NoPerspective);
+                        break;
+                }
+
+                context.AddGlobalVariable(elemVar);
+                splitInputs[i] = elemVar;
+            }
+
+            context.IndexedFragmentInputs = splitInputs;
+            context.IndexedFragmentInputElemType = elemType;
+            context.IndexedFragmentInputScalarType = varType & AggregateType.ElementTypeMask;
         }
     }
 }

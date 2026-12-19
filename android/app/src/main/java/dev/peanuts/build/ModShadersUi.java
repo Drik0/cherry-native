@@ -51,7 +51,8 @@ public final class ModShadersUi {
     public static boolean before(Activity a, String titleId, File packDir, File gameHome, boolean play, Runnable then) {
         if (running) { Log.i(TAG, "mod shaders: " + titleId + ": another start while they are being translated: dropped"); return true; }
         if (titleId == null || packDir == null || gameHome == null) return false;
-        List<ModStore.Mod> todo = dev.peanuts.mods.ModRuntime.shadersTodo(gameHome, titleId, packDir, dev.nxnative.android.Chains.VK());
+        if (!dev.nxnative.android.Chains.s1(titleId)) return false;   // only the Switch 1 host reads a mod's own shader library (DM_VK_SHLIB_MODS)
+        List<ModStore.Mod> todo = dev.peanuts.mods.ModRuntime.shadersTodo(gameHome, titleId, packDir, dev.nxnative.android.Chains.VK(titleId));
         ArrayList<String> ask = new ArrayList<>();
         for (ModStore.Mod m : todo) if (!failed.contains(m.dir.getPath())) ask.add(m.dir.getPath());
         if (ask.isEmpty()) return false;

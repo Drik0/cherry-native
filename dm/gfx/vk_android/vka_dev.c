@@ -19,7 +19,7 @@ _Static_assert(VKA_DRV_QCOM == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && VKA_DRV_TURN
 // One "[auto] KEY=value because driver_id=N (name)" line for each automatic default by driver this device takes (vka_auto.h), once per run at device creation; a switch
 // that is set (env.txt, the launcher, live control before this point) prints nothing: its value is the player's
 static void auto_log(const vka_auto_in *in, const char *name) {
-    vka_auto_rule r[16]; int n = vka_auto_rules(in, r, 16);
+    vka_auto_rule r[24]; int n = vka_auto_rules(in, r, 24);
     for (int i = 0; i < n; i++) {
         char v[64], b[256];
         if (vka_env_str(r[i].key, v, sizeof v)) continue;
@@ -99,6 +99,9 @@ uint64_t vka_fp_host(const char *who) {
 // a replay run inline on the game's thread), and the caller's FPCR is put back afterwards
 static PFN_vkCreateShaderModule g_csm; static PFN_vkCreateGraphicsPipelines g_cgp; static PFN_vkCreateComputePipelines g_ccp;
 static VkResult VKAPI_CALL fp_csm(VkDevice d, const VkShaderModuleCreateInfo *ci, const VkAllocationCallbacks *a, VkShaderModule *m) {
+    // The hold's compute modules take the same rewrites above this hook. Bypass the game's
+    // module ID table and device dispatch for them. The prewarm threads already use host FPCR.
+    if (d != V.dev) return ((PFN_vkCreateShaderModule)vk.vkGetDeviceProcAddr(d, "vkCreateShaderModule"))(d, ci, a, m);
     uint64_t f = vka_fp_host(NULL); VkResult r = g_csm(d, ci, a, m); vka_fp_back(f); return r; }
 static VkResult VKAPI_CALL fp_cgp(VkDevice d, VkPipelineCache c, uint32_t n, const VkGraphicsPipelineCreateInfo *ci, const VkAllocationCallbacks *a, VkPipeline *p) {
     uint64_t f = vka_fp_host(NULL); VkResult r = g_cgp(d, c, n, ci, a, p); vka_fp_back(f); return r; }
@@ -110,6 +113,9 @@ static void fp_wrap_compiles(void) {
     if ((g_cgp = vk.vkCreateGraphicsPipelines)) vk.vkCreateGraphicsPipelines = fp_cgp;
     if ((g_ccp = vk.vkCreateComputePipelines)) vk.vkCreateComputePipelines = fp_ccp;
 }
+// Keep the device recipe (including all pointed-to data) for the hold's compiler.
+static VkDeviceCreateInfo g_dci;
+VkResult vka_hold_device(VkDevice *dev) { return vk.vkCreateDevice(V.pd, &g_dci, NULL, dev); }
 static int init_once(void) {
     void *lib = vka_driver_open();   // DM_VK_DRIVER: a custom driver through libadrenotools (vka_driver.c); NULL = the system's
     if (!lib) lib = dlopen(VKA_SYSTEM_LOADER, RTLD_NOW | RTLD_LOCAL);
@@ -138,6 +144,11 @@ static int init_once(void) {
     VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &ai, .enabledExtensionCount = niext, .ppEnabledExtensionNames = iext,
                                 .enabledLayerCount = nlayer, .ppEnabledLayerNames = &layer};
     const VkAllocationCallbacks *vka_hostmem_callbacks(void);   // DM_VK_HOSTMEM=1: the driver's host memory counted (vka_hostmem.c); NULL otherwise
+    // PanVK and vertex-stage stores (from Swap2-Native, MIT): PanVK exposes vertexPipelineStoresAndAtomics only on Mali v13+ (its drirc pan_enable_vertex_pipeline_stores_atomics),
+    // so the texture pool reads' marks (vka_tex.c "Texture pool reads") could not be written from a vertex stage and every slot went back to eager: every registered texture made
+    // and kept (Zelda's Kokiri load on a Mali-G68, PanVK r10, 8 GB: 2.6 GiB of images, lmkd killed it). A mark is an atomic OR of a bit: a vertex shaded twice sets it twice.
+    // The driver's switch, read from the environment when the instance is made; only PanVK reads it. DM_VK_PANVK_VSTORES=0 (restart): not set; a value the user set is kept
+    if (VKA_ENV("DM_VK_PANVK_VSTORES", 1) && !getenv("pan_force_enable_shader_atomics")) setenv("pan_force_enable_shader_atomics", "true", 0);
     VkResult r = vk.vkCreateInstance(&ici, vka_hostmem_callbacks(), &V.inst);
     if (r) { VRED("vkCreateInstance %d", r); return 0; }
 #define I(f) vk.f = (PFN_##f)vk.vkGetInstanceProcAddr(V.inst, #f);
@@ -159,13 +170,15 @@ static int init_once(void) {
            (unsigned long long)V.props.limits.bufferImageGranularity);
       // Sparse residency images (vka_sparse.c) need it all: binding on the replay's queue, 2D residency, the standard block shape (NVN's 64 KB tiles) and strict non-resident reads
       // (an unbound tile reads 0, as an unmapped NVN page). The features are enabled with every other supported one (vkGetPhysicalDeviceFeatures2 below)
-      V.sparse_res = pf.sparseBinding && pf.sparseResidencyImage2D && sp->residencyStandard2DBlockShape && sp->residencyNonResidentStrict && V.qf < nq && (qp[V.qf].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT); }
+      V.sparse_res = pf.sparseBinding && pf.sparseResidencyImage2D && sp->residencyStandard2DBlockShape && sp->residencyNonResidentStrict && V.qf < nq && (qp[V.qf].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT);
+      // Buffer windows over a virtual pool (vka_mem.c vka_vwin_run, ported from Peanuts): sparse buffers bound on the replay's queue
+      V.sparse_buf = pf.sparseBinding && pf.sparseResidencyBuffer && V.qf < nq && (qp[V.qf].queueFlags & VK_QUEUE_SPARSE_BINDING_BIT); }
     free(qp);
     if (V.qf == UINT32_MAX) { VRED("no graphics + compute queue family"); return 0; }
 
     uint32_t nde = 0; vk.vkEnumerateDeviceExtensionProperties(V.pd, NULL, &nde, NULL);
     VkExtensionProperties *de = calloc(nde ? nde : 1, sizeof *de); vk.vkEnumerateDeviceExtensionProperties(V.pd, NULL, &nde, de);
-    const char *dext[24]; uint32_t ndext = 0;
+    static const char *dext[32]; uint32_t ndext = 0;
     { char q[700]; size_t qn = 0; q[0] = 0;   // the vendor's own extensions (tile properties, render pass transforms ...): what a tiler-specific path could use
       for (uint32_t i = 0; i < nde && qn < sizeof q; i++) if (strstr(de[i].extensionName, "_QCOM_")) qn += (size_t)snprintf(q + qn, sizeof q - qn, " %s", de[i].extensionName + 3);
       if (qn) VLOGQ(dev, "device extensions of the vendor:%s", q); }
@@ -195,6 +208,22 @@ static int init_once(void) {
     if (x_div) dext[ndext++] = x_div;
     int x_gpl = has_ext(de, nde, VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME) && has_ext(de, nde, VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
     if (x_gpl) { dext[ndext++] = VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME; dext[ndext++] = VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME; }
+    // PanVK and the gralloc's window buffers (from Swap2-Native, MIT; Cherry issue #17): on a Mali phone ARM's gralloc gives the swapchain's buffers its own layout (AFBC,
+    // modifier 0x0800000000000072 on the MT6985) for the usages the driver asks for, and PanVK imports every window buffer as linear: the frame is right in a screenshot and
+    // corrupt or black on the panel. The driver's own switch MESA_GRALLOC_LINEAR=1 adds CPU usage so the gralloc lays them out linearly. Set before the device and swapchain
+    // exist (the driver reads it once); a value the user set is kept (MESA_GRALLOC_LINEAR=0: the gralloc's own layout). Keyed on the driver ID, never the name
+    {
+        VkPhysicalDeviceDriverProperties dpg = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        VkPhysicalDeviceProperties2 ppg = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &dpg};
+        vk.vkGetPhysicalDeviceProperties2(V.pd, &ppg);
+        if (dpg.driverID == VK_DRIVER_ID_MESA_PANVK) {
+            const char *gl = getenv("MESA_GRALLOC_LINEAR");
+            if (!gl) setenv("MESA_GRALLOC_LINEAR", "1", 0);
+            VLOG("PanVK: window buffers in a linear layout (MESA_GRALLOC_LINEAR=%s%s)", gl ? gl : "1", gl ? ", set by the user" : "");
+            const char *pa = getenv("pan_force_enable_shader_atomics"); VkPhysicalDeviceFeatures pf; vk.vkGetPhysicalDeviceFeatures(V.pd, &pf);
+            VLOG("PanVK: vertex-stage stores %s (pan_force_enable_shader_atomics=%s; DM_VK_PANVK_VSTORES=0: the driver's default)", pf.vertexPipelineStoresAndAtomics ? "on" : "off", pa ? pa : "unset");
+        }
+    }
     int mesh_ext = has_ext(de, nde, VK_EXT_MESH_SHADER_EXTENSION_NAME); const char *mesh_env = getenv("DM_VK_MESH");   // restart only: the device's extensions
     // Qualcomm's own driver takes NVN2 mesh draws through compute (vka_memu) by default, not its VK_EXT_mesh_shader: its mesh pipelines draw foliage wrong, a depth-only
     // prepass as spikes past the mesh stage and, with the mesh_prepass_cut workaround, Ocarina of Time's tree leaves, flowers, ferns and bushes not at all, while the
@@ -203,6 +232,8 @@ static int init_once(void) {
     VkPhysicalDeviceDriverProperties pdr0 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
     VkPhysicalDeviceProperties2 pp0 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &pdr0};
     vk.vkGetPhysicalDeviceProperties2(V.pd, &pp0);
+    int merge = pdr0.driverID == VK_DRIVER_ID_MESA_TURNIP && VKA_ENV("DM_VK_HOLD_COMPUTE_DEVICE", 1) && has_ext(de, nde, VK_KHR_MAINTENANCE_8_EXTENSION_NAME);
+    if (merge) dext[ndext++] = VK_KHR_MAINTENANCE_8_EXTENSION_NAME;
     int mesh_qcom = mesh_ext && pdr0.driverID == VK_DRIVER_ID_QUALCOMM_PROPRIETARY && !(mesh_env && *mesh_env);
     int x_mesh = mesh_ext && !(mesh_env && !strcmp(mesh_env, "0")) && !mesh_qcom;
     if (x_mesh) dext[ndext++] = VK_EXT_MESH_SHADER_EXTENSION_NAME;
@@ -225,30 +256,105 @@ static int init_once(void) {
     // Texel buffer views at the Vulkan 1.3 offsets (vka_tbuf.c view_align): a game's buffer texture 32 bytes into its pool is bound, not left reading zeros (Sparking! ZERO)
     int x_tba = has_ext(de, nde, VK_EXT_TEXEL_BUFFER_ALIGNMENT_EXTENSION_NAME);
     if (x_tba) dext[ndext++] = VK_EXT_TEXEL_BUFFER_ALIGNMENT_EXTENSION_NAME;
+    // 350: per-vertex attributes in pixel shaders (LDTRAM, vk_android_spv.py per_vertex_inputs: PerVertexKHR) and their barycentric weights (BaryCoordKHR), which the translated
+    // shaders of Resident Evil 4 and other RE Engine games use; never enabled before, so those pipelines were outside what the device was created for. NV's older name gives the same SPIR-V
+    const char *x_bary = has_ext(de, nde, VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME) ? VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME : has_ext(de, nde, "VK_NV_fragment_shader_barycentric") ? "VK_NV_fragment_shader_barycentric" : NULL;
+    if (x_bary) dext[ndext++] = x_bary;
+    int x_image64 = has_ext(de, nde, VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME);
+    if (x_image64) dext[ndext++] = VK_EXT_SHADER_IMAGE_ATOMIC_INT64_EXTENSION_NAME;
+    // VK_KHR_compute_shader_derivatives: the SPIR-V of the FSR 4.1 Lite passes (DM_VK_NDSR=5, vka_draw.c ndsr_fsr4) takes derivatives in compute workgroups
+    int x_cderiv = has_ext(de, nde, VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME);
+    if (x_cderiv) dext[ndext++] = VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME;
+    V.fsr_ahb = 0;
+#ifdef NX_FSR4_LITE
+    const char *fg_engine = getenv("DM_FG_ENGINE");
+    if ((VKA_ENV("DM_VK_FSR4_NPU", 0) && VKA_ENV("DM_VK_FSR4_AHB", 1)) ||
+        (fg_engine && !strcmp(fg_engine, "fsr4"))) {
+        const char *ahb = "VK_ANDROID_external_memory_android_hardware_buffer";
+        const char *foreign = VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME;
+        PFN_vkGetPhysicalDeviceExternalBufferProperties query = (PFN_vkGetPhysicalDeviceExternalBufferProperties)
+            vk.vkGetInstanceProcAddr(V.inst, "vkGetPhysicalDeviceExternalBufferProperties");
+        VkPhysicalDeviceExternalBufferInfo info = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
+            .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID};
+        VkExternalBufferProperties props = {VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
+        int advertised = has_ext(de, nde, ahb) && has_ext(de, nde, foreign);
+        if (advertised && query) query(V.pd, &info, &props);
+        VkExternalMemoryProperties p = props.externalMemoryProperties;
+        // Both slots share one allocation, which rules out dedicated imports.
+        if ((p.compatibleHandleTypes & info.handleType) &&
+            (p.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) &&
+            !(p.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT)) {
+            dext[ndext++] = ahb;
+            dext[ndext++] = foreign;
+            V.fsr_ahb = 1;
+        }
+        VLOG("FSR4 AHB | extensions %d features 0x%x compatible 0x%x enabled %d",
+             advertised, p.externalMemoryFeatures, p.compatibleHandleTypes, V.fsr_ahb);
+    }
+#endif
+#ifdef NX_HEXAGON
+    V.motion_dmabuf = 0;
+    if (VKA_ENV("DM_LSFG_NPU", 0) && VKA_ENV("DM_LSFG_NPU_ASYNC", 0) && VKA_ENV("DM_LSFG_NPU_SHARED", 0)) {
+        const char *dma = VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME;
+        const char *foreign = VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME;
+        PFN_vkGetPhysicalDeviceExternalBufferProperties query = (PFN_vkGetPhysicalDeviceExternalBufferProperties)
+            vk.vkGetInstanceProcAddr(V.inst, "vkGetPhysicalDeviceExternalBufferProperties");
+        VkPhysicalDeviceExternalBufferInfo info = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
+            .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT};
+        VkExternalBufferProperties props = {VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
+        if (x_fd && query && has_ext(de, nde, dma) && has_ext(de, nde, foreign)) query(V.pd, &info, &props);
+        VkExternalMemoryProperties p = props.externalMemoryProperties;
+        if ((p.compatibleHandleTypes & info.handleType) && (p.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT)
+            && !(p.externalMemoryFeatures & VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT)) {
+            dext[ndext++] = dma;
+            if (!V.fsr_ahb) dext[ndext++] = foreign;
+            V.motion_dmabuf = 1;
+        }
+        VLOG("LSFG DSP DMA-BUF: import support %d", V.motion_dmabuf);
+    }
+#endif
     free(de);
 
     // Every feature the device has, but robustness and capture-replay (they cost and nothing needs them); the shader side takes what it needs from the same device
-    VkPhysicalDeviceMapMemoryPlacedFeaturesEXT fmp = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT};
-    VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT fvin = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
-    VkPhysicalDeviceRobustness2FeaturesKHR frob = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_KHR};
-    VkPhysicalDeviceIndexTypeUint8Features fi8 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES};
-    VkPhysicalDeviceVertexAttributeDivisorFeatures fdiv = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES};
-    VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT fgpl = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
-    VkPhysicalDeviceMeshShaderFeaturesEXT fmesh = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
-    VkPhysicalDeviceFaultFeaturesEXT ffault = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
-    VkPhysicalDeviceConditionalRenderingFeaturesEXT fcr = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT};
-    VkPhysicalDeviceTexelBufferAlignmentFeaturesEXT ftba = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_FEATURES_EXT};
+    static VkPhysicalDeviceMapMemoryPlacedFeaturesEXT fmp = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT};
+    static VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT fvin = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
+    static VkPhysicalDeviceRobustness2FeaturesKHR frob = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_KHR};
+    static VkPhysicalDeviceIndexTypeUint8Features fi8 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES};
+    static VkPhysicalDeviceVertexAttributeDivisorFeatures fdiv = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES};
+    static VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT fgpl = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT};
+    static VkPhysicalDeviceMeshShaderFeaturesEXT fmesh = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT};
+    static VkPhysicalDeviceFaultFeaturesEXT ffault = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+    static VkPhysicalDeviceConditionalRenderingFeaturesEXT fcr = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT};
+    static VkPhysicalDeviceTexelBufferAlignmentFeaturesEXT ftba = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_FEATURES_EXT};
+    static VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR fcd = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR};
+    static VkPhysicalDeviceMaintenance8FeaturesKHR f8 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_8_FEATURES_KHR};
+    static VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT fimage64 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT};
+    static VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR fbary = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR};   // PEANUTS (350)
     void *chain = placed ? &fmp : NULL;
 #define LINK(on, st) if (on) { (st).pNext = chain; chain = &(st); }
-    struct { VkStructureType sType; void *pNext; VkBool32 queuePerfHint; } fph = {(VkStructureType)1000302001};   // VkPhysicalDeviceQueuePerfHintFeaturesQCOM (not in the NDK's headers yet)
-    LINK(x_vin, fvin) LINK(x_rob, frob) LINK(x_i8, fi8) LINK(x_div, fdiv) LINK(x_ph, fph) LINK(x_gpl, fgpl) LINK(x_mesh, fmesh) LINK(x_fault, ffault) LINK(x_cr, fcr) LINK(x_tba, ftba)
+    static struct { VkStructureType sType; void *pNext; VkBool32 queuePerfHint; } fph = {(VkStructureType)1000302001};   // VkPhysicalDeviceQueuePerfHintFeaturesQCOM (not in the NDK's headers yet)
+    LINK(x_image64, fimage64) LINK(merge, f8) LINK(x_vin, fvin) LINK(x_rob, frob) LINK(x_i8, fi8) LINK(x_div, fdiv) LINK(x_ph, fph) LINK(x_gpl, fgpl) LINK(x_mesh, fmesh) LINK(x_fault, ffault) LINK(x_cr, fcr) LINK(x_tba, ftba) LINK(x_cderiv, fcd) LINK(x_bary, fbary)
 #undef LINK
-    VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = chain};
-    VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &f13};
-    VkPhysicalDeviceVulkan11Features f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &f12};
-    VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f11};
+    static VkPhysicalDeviceVulkan13Features f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    f13.pNext = chain;
+    static VkPhysicalDeviceVulkan12Features f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, .pNext = &f13};
+    static VkPhysicalDeviceVulkan11Features f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, .pNext = &f12};
+    static VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f11};
     vk.vkGetPhysicalDeviceFeatures2(V.pd, &f2);
+    V.bary = x_bary && fbary.fragmentShaderBarycentric;   // 350: without them, pixel shaders that read them are rewritten at load (vka_shader.c bary_flatten)
+    if (!V.bary) VLOG("fragment shader barycentrics: %s (shaders that read them get the interpolated attribute: vka_spv_bary_flatten)", x_bary ? "the feature is off" : "not in this driver");
+    else VLOG("fragment shader barycentrics: %s on", x_bary);
+    V.demote = f13.shaderDemoteToHelperInvocation;   // (enabled with the rest of f13; 350, PR #965)
+    V.pc_merge = merge && f8.maintenance8;
     V.int64 = f2.features.shaderInt64;   // (enabled with the rest of f2) 0 on Qualcomm's 512.676 (Adreno 740): vka_shader.c csm_i64
+    V.image_atomic64 = 0;
+    if (x_image64 && V.int64 && fimage64.shaderImageInt64Atomics) {
+        VkFormatProperties p;
+        vk.vkGetPhysicalDeviceFormatProperties(V.pd, VK_FORMAT_R64_UINT, &p);
+        V.image_atomic64 = !!(p.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_ATOMIC_BIT);
+    }
     f2.features.robustBufferAccess = VK_FALSE; f13.robustImageAccess = VK_FALSE;
     f12.bufferDeviceAddressCaptureReplay = VK_FALSE; f12.bufferDeviceAddressMultiDevice = VK_FALSE;
     frob.robustBufferAccess2 = VK_FALSE; frob.robustImageAccess2 = VK_FALSE;   // only nullDescriptor: unbound slots read a null descriptor
@@ -264,16 +370,19 @@ static int init_once(void) {
     V.depth_bounds = f2.features.depthBounds && VKA_ENV("DM_VK_DEPTH_BOUNDS", 1);   // (enabled with the rest of f2; DM_VK_DEPTH_BOUNDS=0: the bounds ignored, as before)
     V.multi_vp = f2.features.multiViewport; V.a2c = 1; V.vstores = f2.features.vertexPipelineStoresAndAtomics; V.fstores = f2.features.fragmentStoresAndAtomics; V.mesh = x_mesh && fmesh.meshShader; V.task = V.mesh && fmesh.taskShader;
     if (!f12.timelineSemaphore || !f13.dynamicRendering) { VRED("the device lacks timeline semaphores (%d) or dynamic rendering (%d)", f12.timelineSemaphore, f13.dynamicRendering); return 0; }
+    V.cs_deriv = x_cderiv && fcd.computeDerivativeGroupQuads;   // (enabled with the rest of the chain)
     V.imageless = f12.imagelessFramebuffer;   // (enabled with the rest of f12)
     V.draw_count = f12.drawIndirectCount;
     V.minmax = f12.samplerFilterMinmax;   // (enabled with the rest of f12)
     V.bda = f12.bufferDeviceAddress; V.uab = f12.descriptorBindingSampledImageUpdateAfterBind && f12.descriptorBindingPartiallyBound && f12.runtimeDescriptorArray;
     V.placed = placed && fmp.memoryMapPlaced; V.placed_range = placed && fmp.memoryMapRangePlaced; V.unmap_reserve = placed && fmp.memoryUnmapReserve;
-    float prio = 1.f;
-    VkDeviceQueueCreateInfo qci = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = V.qf, .queueCount = 1, .pQueuePriorities = &prio};
-    VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f2, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci, .enabledExtensionCount = ndext, .ppEnabledExtensionNames = dext};
+    static const float prio = 1.f;
+    static VkDeviceQueueCreateInfo qci = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueCount = 1, .pQueuePriorities = &prio};
+    qci.queueFamilyIndex = V.qf;
+    g_dci = (VkDeviceCreateInfo){VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f2, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci, .enabledExtensionCount = ndext, .ppEnabledExtensionNames = dext};
     void vka_kgsl_before(int has_ext), vka_kgsl_after(int has_hint); vka_kgsl_before(x_ph);   // the kernel contexts the device's queue gets (the KGSL floor below)
-    if ((r = vk.vkCreateDevice(V.pd, &dci, vka_hostmem_callbacks(), &V.dev))) { VRED("vkCreateDevice %d", r); return 0; }
+    const VkAllocationCallbacks *vka_hostmem_device_callbacks(int driver_id);   // vka_hostmem.c: the arena on Qualcomm's driver (DM_VK_HOSTMEM_ARENA)
+    if ((r = vk.vkCreateDevice(V.pd, &g_dci, vka_hostmem_device_callbacks((int)pdr0.driverID), &V.dev))) { VRED("vkCreateDevice %d", r); return 0; }
 #define D(f) vk.f = (PFN_##f)vk.vkGetDeviceProcAddr(V.dev, #f);
     VKA_DEVICE_FNS(D)
 #undef D
@@ -289,7 +398,7 @@ static int init_once(void) {
         if (!e || strcmp(e, "0")) V.placed = vka_placed_probe();
     }
     if (!V.placed && x_fd && vka_fd_enabled()) {
-        char why[160]; V.fd_alias = vka_fd_probe(&vk, V.pd, V.dev, &V.memp, V.bda, why, sizeof why);
+        char why[160]; V.fd_alias = vka_fd_probe(&vk, V.pd, V.dev, &V.memp, V.bda, V.vw_mask, why, sizeof why);
         VLOGQ(dev, "exported guest memory alias: %s (%s; DM_VK_FD_ALIAS=0: off)", V.fd_alias ? "on" : "unavailable", why);
     }
     vk.vkGetDeviceQueue(V.dev, V.qf, 0, &V.q);
@@ -313,6 +422,15 @@ static int init_once(void) {
     VLOGQ(dev, "driver: %s (%s), driver ID %d, conformance %u.%u.%u.%u, driver version %#x; %s", pdr.driverName, pdr.driverInfo, pdr.driverID, pdr.conformanceVersion.major,
          pdr.conformanceVersion.minor, pdr.conformanceVersion.subminor, pdr.conformanceVersion.patch, V.props.driverVersion, vka_driver_tag() ? "custom (DM_VK_DRIVER)" : "the system's");
     V.driver_id = (int)pdr.driverID;
+    // A sample count may use all 32 bits even though the draw reads at most one record.
+    const char *oq_mode = getenv("TU_OQ_WFI");
+    unsigned wait_mode = !oq_mode ? 0 : !strcmp(oq_mode, "2") ? 2 : !strcmp(oq_mode, "1") ? 1 : 0;
+    V.query_draw_count = wait_mode &&
+        pdr.driverID == VK_DRIVER_ID_MESA_TURNIP && strstr(pdr.driverInfo, "[tu-oq-wfi]") &&
+        V.draw_count && f2.features.drawIndirectFirstInstance && V.props.limits.maxDrawIndirectCount == UINT32_MAX;
+    vka_visibility_setup(wait_mode);
+    if (oq_mode) VLOG("query waits TU_OQ_WFI=%u, single-draw counts %s", wait_mode, V.query_draw_count ? "supported" : "off");
+    V.sysmem_cache = pdr.driverID == VK_DRIVER_ID_MESA_TURNIP && strstr(pdr.driverInfo, "[tu-sysmem-v1]");
     V.scoped_map = VKA_ENV("DM_VK_TEX_SCOPED", 0);
     V.descriptor_join = VKA_ENV("DM_VK_IMG_SAMP_MEMO", 0);
     V.ub_join = VKA_ENV("DM_VK_UB_JOIN", 0);
@@ -389,13 +507,53 @@ static int init_once(void) {
     V.guest_type = vka_mem_type(~0u, HV | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
     if (V.guest_type == UINT32_MAX) V.guest_type = vka_mem_type(~0u, HV | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0);
     if (V.guest_type == UINT32_MAX) V.guest_type = vka_mem_type(~0u, HV, 0);
+    // 350: the buffer windows over virtual pools (vka_mem.c vka_vwin_run) bind guest memory into a sparse buffer, which takes only the memory types that buffer reports: Qualcomm's
+    // 891.14 (Adreno 830) took type 5 alone while guest memory was type 6, so every window was refused (Resident Evil 4: index buffers skipped, storage buffers unbound). When the
+    // sparse buffer's types hold one with the guest type's very flags, guest memory takes that one (the same memory, CPU side unchanged); otherwise the windows stay off (logged)
+    V.vw_type = UINT32_MAX; V.vw_mask = 0;
+    if (V.sparse_buf && V.guest_type != UINT32_MAX && VKA_ENV("DM_VK_VWIN", 1)) {
+        VkBufferCreateInfo sbi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .flags = VK_BUFFER_CREATE_SPARSE_BINDING_BIT | VK_BUFFER_CREATE_SPARSE_RESIDENCY_BIT, .size = 1u << 20,
+            .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                     VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                     VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT};
+        VkBuffer sb = VK_NULL_HANDLE;
+        if (!vk.vkCreateBuffer(V.dev, &sbi, NULL, &sb)) {
+            VkMemoryRequirements smr; vk.vkGetBufferMemoryRequirements(V.dev, sb, &smr); vk.vkDestroyBuffer(V.dev, sb, NULL);
+            char tl[512]; int o = 0;
+            for (uint32_t i = 0; i < V.memp.memoryTypeCount && o < (int)sizeof tl - 40; i++)
+                o += snprintf(tl + o, sizeof tl - (size_t)o, "%s%u: flags %#x heap %u%s", i ? ", " : "", i, V.memp.memoryTypes[i].propertyFlags, V.memp.memoryTypes[i].heapIndex, smr.memoryTypeBits >> i & 1 ? " (sparse)" : "");
+            VLOG("memory types: %s; guest type %u", tl, V.guest_type);
+            V.vw_mask = smr.memoryTypeBits;
+            if (!(smr.memoryTypeBits >> V.guest_type & 1)) {
+                VkMemoryPropertyFlags gf = V.memp.memoryTypes[V.guest_type].propertyFlags; uint32_t gh = V.memp.memoryTypes[V.guest_type].heapIndex, t = UINT32_MAX;
+                for (uint32_t i = 0; i < V.memp.memoryTypeCount && t == UINT32_MAX; i++)
+                    if ((smr.memoryTypeBits >> i & 1) && V.memp.memoryTypes[i].propertyFlags == gf && V.memp.memoryTypes[i].heapIndex == gh) t = i;
+                if (t != UINT32_MAX) { VLOG("guest memory: type %u, the same flags (%#x) as type %u, which sparse buffers take too (virtual pool windows)", t, gf, V.guest_type); V.guest_type = t; }
+                else {   // the NVN physical pools alone in a host-visible coherent type the sparse buffers take (vka_mem.c seg_type), cached if there is one
+                    VkMemoryPropertyFlags need = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+                    for (uint32_t i = 0; i < V.memp.memoryTypeCount; i++)
+                        if ((smr.memoryTypeBits >> i & 1) && (V.memp.memoryTypes[i].propertyFlags & need) == need && !(V.memp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_PROTECTED_BIT)
+                            && (V.vw_type == UINT32_MAX || (V.memp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT))) V.vw_type = i;
+                    if (V.vw_type != UINT32_MAX) VLOG("virtual pool windows: NVN physical pools in memory type %u (flags %#x), which sparse buffers take; other guest memory stays type %u (%#x)", V.vw_type, V.memp.memoryTypes[V.vw_type].propertyFlags, V.guest_type, gf);
+                    else VRED("virtual pool windows: sparse buffers take memory types %#x, none host-visible: windows off", smr.memoryTypeBits);
+                }
+            }
+        }
+    }
+    // Background give-backs (DM_VK_UNPLACE_ASYNC, vka_mem.c) run only on the exported alias: with them asked for, the alias goes ahead of a driver's placed maps when it
+    // works. On placed maps every give-back ran on the frame (Turnip c5ef4bd: 19 s of long frames in a 12-minute Ocarina route, against 0.4 s on the alias)
+    if (placed && V.placed && VKA_ENV("DM_VK_UNPLACE_ASYNC", 0) && x_fd && vka_fd_enabled()) {
+        char why[160]; V.fd_alias = vka_fd_probe(&vk, V.pd, V.dev, &V.memp, V.bda, V.vw_mask, why, sizeof why);
+        VLOGQ(dev, "exported guest memory alias: %s (%s), ahead of placed maps for background give-backs", V.fd_alias ? "on" : "unavailable", why);
+        if (V.fd_alias) V.placed = V.placed_range = V.unmap_reserve = 0;
+    }
     // An advertised placed-map feature can still refuse the guest pools' remaps (vka_remap_probe.h): then the tested exported-memory alias, if it works
     if (placed && V.placed) {
         char why[160]; V.placed = vka_guest_remap_probe(&vk, V.dev, V.guest_type, V.bda, V.placed_align, why, sizeof why);
         VLOGQ(dev, "guest placed memory: %s", why);
         if (!V.placed) {
             V.placed_range = V.unmap_reserve = 0;
-            if (x_fd && vka_fd_enabled()) { V.fd_alias = vka_fd_probe(&vk, V.pd, V.dev, &V.memp, V.bda, why, sizeof why); VLOGQ(dev, "exported guest memory alias: %s (%s)", V.fd_alias ? "on" : "unavailable", why); }
+            if (x_fd && vka_fd_enabled()) { V.fd_alias = vka_fd_probe(&vk, V.pd, V.dev, &V.memp, V.bda, V.vw_mask, why, sizeof why); VLOGQ(dev, "exported guest memory alias: %s (%s)", V.fd_alias ? "on" : "unavailable", why); }
         }
     }
     V.upload_type = V.guest_type;
@@ -428,6 +586,8 @@ static int init_once(void) {
     if (!V.placed && !V.fd_alias) VRED("no placed maps or exported guest memory alias: guest memory stays anonymous and the GPU sees no memory pool");
 #endif
     if (!swap) VRED("no VK_KHR_swapchain: nothing is presented");
+    vka_rs_init();   // PEANUTS (350): DM_RES_SCALE, and the device's depth blits said in the log (vka_tex.c vka_resscale.inc)
+    vka_mip_prepare();
     vka_present_init();
     return 1;
 }
@@ -732,6 +892,10 @@ static VkSemaphore g_gate_sem; static int g_gate_up;   // (g_gate_up: -1 no sema
 static const volatile uint32_t *g_gban[NGBAN]; static int g_ngban;
 static pthread_mutex_t g_gmu = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t g_gcv = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t g_gidle = PTHREAD_COND_INITIALIZER; static _Atomic int g_gate_pend;   // signaled at each opening; gates added and not yet opened (vka_gate_drain)
+// Last non-event release, protected by g_gmu. The submission fence identifies the work it held back.
+typedef struct { uint64_t gate, fence, idle, start, end; const char *reason; } gate_release;
+static gate_release g_gate_release;
+static uint64_t g_gate_cleanup;
 static _Atomic uint64_t g_gate_nw, g_gate_nc, g_gate_nt, g_gate_ns, g_gate_idle_ns;   // g_gate_ns: from each gate's making to its opening; g_gate_idle_ns: the part of that after the GPU had done the work before it (to the gate thread's millisecond)
 static _Atomic int g_gate_hold;   // the host's own stalls of the present path under way (vka_gate_host_stall, below)
 static _Atomic uint64_t g_gate_call_t, g_gate_last_g, g_gate_last_t; static _Atomic int g_gate_last_why;   // an opening inside the driver's calls since (0: none); the last opened
@@ -756,6 +920,11 @@ static void gate_open_locked(int why) {   // the oldest gate opens (why: 0 its w
     // The GPU-wait trace (vka_worker.c): which rule opened it, how long it held, since when the GPU had done the work before it, the driver calls' time
     vka_qtrace(QT_GATE_OPEN, (uint64_t)why, x->fence, x->g, (uint32_t)((tc - x->t0) / 1000), x->t_idle ? (uint32_t)((tc - x->t_idle) / 1000) : UINT32_MAX, (uint32_t)((t - tc) / 1000), *x->w, x->w);
     atomic_store(&g_gate_last_g, x->g); atomic_store(&g_gate_last_t, t); atomic_store(&g_gate_last_why, why);
+    if (why) {
+        int cleanup = why == 1 && vka_hung();
+        if (cleanup) g_gate_cleanup++;
+        g_gate_release = (gate_release){x->g, x->fence, x->t_idle, tc, t, cleanup ? "cleanup" : why == 1 ? "cpu" : "timeout"};
+    }
     if (why == 0) g_gate_nw++; else if (why == 1) g_gate_nc++; else g_gate_nt++;
     if (why == 2) gate_ban_locked(x->w);   // (a CPU wait opens it for that frame only)
     g_gate_out++;
@@ -875,6 +1044,20 @@ void vka_gate_poll(void) {
 void vka_gate_cpu_wait(uint64_t fence) {   // (the gate thread looks: gate_poll_locked)
     (void)fence; if (g_gate_up <= 0) return;
     pthread_mutex_lock(&g_gmu); pthread_cond_broadcast(&g_gcv); pthread_mutex_unlock(&g_gmu);
+}
+// Never wait behind a driver call. Omit a snapshot that raced an opening after the measured interval.
+void vka_gate_extra(char *out, size_t n, uint64_t end_ns) {
+    if (pthread_mutex_trylock(&g_gmu)) { snprintf(out, n, "; gate snapshot busy"); return; }
+    gate_release r = g_gate_release;
+    uint64_t events = g_gate_nw, cpu = g_gate_nc - g_gate_cleanup, timeout = g_gate_nt, cleanup = g_gate_cleanup;
+    uint64_t latest = g_gate_last_t;
+    pthread_mutex_unlock(&g_gmu);
+    if (latest > end_ns) { snprintf(out, n, "; gate snapshot late"); return; }
+    size_t used = (size_t)snprintf(out, n, "; gate totals event=%llu cpu=%llu timeout=%llu cleanup=%llu",
+        (unsigned long long)events, (unsigned long long)cpu, (unsigned long long)timeout, (unsigned long long)cleanup);
+    if (r.reason && used < n) snprintf(out + used, n - used, " last=%s gate=%llu fence=%llu idle_ns=%llu signal_ns=%llu done_ns=%llu",
+        r.reason, (unsigned long long)r.gate, (unsigned long long)r.fence, (unsigned long long)r.idle,
+        (unsigned long long)r.start, (unsigned long long)r.end);
 }
 void vka_gate_stats(uint64_t *n_word, uint64_t *n_cpu, uint64_t *n_time, uint64_t *wait_ns, uint64_t *idle_ns) { *n_word = g_gate_nw; *n_cpu = g_gate_nc; *n_time = g_gate_nt; *wait_ns = g_gate_ns; *idle_ns = g_gate_idle_ns; }
 // A present while a gate is pending, on a driver that emulates timeline semaphores (Turnip on KGSL): its queue holds back a submission that waits for a value the host has
@@ -1077,7 +1260,7 @@ void vka_mem_grew(uint64_t bytes) {
          scr / 1048576.0, ns, (pl + img + sp + scr) / 1048576.0);
 }
 // Idle blocks (their value reached) are freed (under g_smu), at every miss and at every retire, beyond what the blocks in use reached recently: the highest bytes in use
-// (open or in flight) at a trim within the last DM_VK_SCRATCH_KEEP_MS (live, default 2000; vka_hwm.h), less those in use now; at least 64 MiB of 16 MiB blocks stay, as
+// (open or in flight) at a trim within the last DM_VK_SCRATCH_KEEP_MS (live, default 2000; vka_hwm.h), less those in use now; up to 64 MiB of idle standard blocks fit even above the peak, as
 // before. Kept, every block stayed for the process's life: Mario Kart World 1.8.0's boot uploads (levels of up to 144 MiB, each in a block of its size) left 1.4 GB of
 // scratch before its first frame, and the phone's low-memory killer stopped it. Through 1.0.8 only those 64 MiB stayed, and a frame of Ocarina of Time takes 128-208 MiB
 // (tracked re-uploads in the submission, first contents in upload batches): each frame freed warm blocks and made fresh ones in the same frame, 4.4 a second, and the first
@@ -1092,7 +1275,11 @@ static double keep_ms(void) { return VKA_ENVF("DM_VK_SCRATCH_KEEP_MS", 2000.0); 
 static void sblk_free(sblk *b) { vk.vkUnmapMemory(V.dev, b->mem); vk.vkDestroyBuffer(V.dev, b->buf, NULL); vk.vkFreeMemory(V.dev, b->mem, NULL);
                                  atomic_fetch_sub(&g_scratch_bytes, b->size); atomic_fetch_sub(&g_scratch_n, 1); free(b); }
 static sblk *g_ready; static VkDeviceSize g_ready_bytes;   // ready blocks (below; under g_smu)
+static _Atomic int g_scr_pressed;
+void vka_scratch_pressure(int strong_pressed) { atomic_store_explicit(&g_scr_pressed, strong_pressed, memory_order_relaxed); }
 static void sblk_trim(uint64_t done, uint64_t udone) {
+    // Cap retired blocks only. A ready block has its own budget and is not on g_busy.
+    int cap_mb = atomic_load_explicit(&g_scr_pressed, memory_order_relaxed) ? VKA_ENV("DM_VK_SCRATCH_IDLE_MB", -1) : -1;
     VkDeviceSize idle = 0, all = 0, room = 0; double ms = keep_ms();
     if (ms > 0) {
         for (sblk *b = g_busy; b; b = b->next) if (sblk_idle(b, done, udone)) all += b->size;
@@ -1101,8 +1288,9 @@ static void sblk_trim(uint64_t done, uint64_t udone) {
     }
     for (sblk **pp = &g_busy; *pp;) {
         sblk *b = *pp;
-        int id = sblk_idle(b, done, udone);
-        if (id && idle + b->size > room && (b->size > (16u << 20) || idle + b->size > (64u << 20))) { *pp = b->next; sblk_free(b); } else { if (id) idle += b->size; pp = &b->next; }
+        if (!sblk_idle(b, done, udone)) { pp = &b->next; continue; }
+        if (vkhw_keep(idle, b->size, room, cap_mb)) { idle += b->size; pp = &b->next; }
+        else { *pp = b->next; sblk_free(b); }
     }
 }
 // Ready blocks: DM_VK_SCRATCH_READY (live, default 2) blocks of 16 MiB made and written page by page on a helper thread (vk-stage), so a miss that finds no idle block
@@ -1144,12 +1332,16 @@ static inline __attribute__((always_inline)) int scratch_span(VkDeviceSize n, Vk
     VkDeviceSize o = b ? (b->used + align - 1) / align * align : 0;
     if (!b || o + n > b->size || (indices && !b->indices)) {
         // Best fit among the idle blocks (a 144 MiB block kept for a 1 KB request stays alive), then the idle ones beyond the budget freed, then a ready block (above)
-        uint64_t done = vka_done(), udone = up_done(); sblk **best = NULL; VkDeviceSize cap = n <= (16u << 20) && keep_ms() > 0 ? 16u << 20 : (VkDeviceSize)-1;
-        for (sblk **pp = &g_busy; *pp; pp = &(*pp)->next) if ((*pp)->size >= n && (*pp)->size <= cap && (!indices || (*pp)->indices) && sblk_idle(*pp, done, udone) && (!best || (*pp)->size < (*best)->size)) best = pp;
+        uint64_t done = vka_done(), udone = up_done(); sblk **best = NULL;
+        int saver = VKA_ENV("DM_VK_RAM_SAVER", 0);
+        VkDeviceSize bytes = vkhw_block_bytes(saver, !b && saver >= 2 && VKA_ENV("DM_VK_SCRATCH_SMALL", 1), n);
+        // Match the block class, so a tiny submission cannot pin a warm 16 MiB block or a large one drain the small pool.
+        VkDeviceSize cap = bytes < (16u << 20) || (bytes == (16u << 20) && keep_ms() > 0) ? bytes : (VkDeviceSize)-1;
+        for (sblk **pp = &g_busy; *pp; pp = &(*pp)->next) if ((*pp)->size >= bytes && (*pp)->size <= cap && (!indices || (*pp)->indices) && sblk_idle(*pp, done, udone) && (!best || (*pp)->size < (*best)->size)) best = pp;
         b = NULL; if (best) { b = *best; *best = b->next; }
         sblk_trim(done, udone);
-        if (!b && n <= (16u << 20)) b = ready_take();
-        if (!b) { uint64_t t0 = now_ns(); b = sblk_new(n > (16u << 20) ? (n + 0xFFFF) & ~(VkDeviceSize)0xFFFF : 16u << 20, indices);
+        if (!b && bytes == (16u << 20)) b = ready_take();
+        if (!b) { uint64_t t0 = now_ns(); b = sblk_new(bytes, indices);
                   if (b) { atomic_fetch_add_explicit(&g_scr_made, 1, memory_order_relaxed); atomic_fetch_add_explicit(&g_scr_made_ns, now_ns() - t0, memory_order_relaxed); } }
         if (!b) { pthread_mutex_unlock(&g_smu); return 0; }
         b->used = 0; b->up = c; b->next = g_open[c]; g_open[c] = b; o = 0;
@@ -1171,7 +1363,8 @@ void vka_scratch_retire(uint64_t fence) { retire(0, fence); }
 
 // ---------- Upload batches ----------
 // The first content of an image the replay makes (its upload from guest memory, or its clear) is recorded into a command buffer of its own, an upload batch, instead of
-// the submission being recorded. The batch goes to the queue when its staging passes DM_VK_UPLOAD_BATCH_MB (live, default 64) and always before the replay's next part
+// the submission being recorded. Strong uses 16 MiB batches and 32 MiB in flight by default during area loads and for 3 s after (DM_VK_IMG_LOAD_STAGE).
+// The batch goes to the queue when its staging passes DM_VK_UPLOAD_BATCH_MB (live, default 64) and always before the replay's next part
 // or submission goes (vka_exec.c: chunk, vka_rp_sub_commit), so the queue runs it before every command that uses the image; it ends with a full barrier, whose second
 // scope covers every later submission. Its staging retires when the GPU reaches the batch's value on the upload timeline, not at the fence of the submission it was made
 // in: one submission that makes hundreds of images (Mario Kart World 1.8.0 at boot: 29,000 images, 1.5 GB of staging in one submission) no longer holds all of it.
@@ -1179,9 +1372,13 @@ void vka_scratch_retire(uint64_t fence) { retire(0, fence); }
 // nothing recorded earlier in the submission reads it (a re-upload of a live image stays in the submission, in order with the draws before it). DM_VK_UPLOAD_BATCH=0 (live)
 // records first contents into the submission, as before
 enum { NUP = 16 };
-static struct { VkCommandBuffer cb; uint64_t val; } g_ub[NUP];
+// A batch also goes when it holds DM_VK_UPLOAD_BATCH_CMDS copies (live; default 256 on PanVK, 0 = by staging alone elsewhere), and a sent batch's command buffer is reset as
+// soon as the GPU has run it, not when its slot comes round 16 batches later: a driver that makes copies with its own draws or dispatches (Mesa's vk_meta: PanVK) keeps objects
+// for each copy until the reset, and PanVK on Arm's kbase maps each (16-28 KiB on /dev/mali0): Ocarina of Time's Kokiri load ran the process out of memory maps (65,530) on a
+// Redmi Note 12 Pro+ (from Swap2-Native, MIT)
+static struct { VkCommandBuffer cb; uint64_t val; int dirty; } g_ub[NUP];   // dirty: recorded since its last reset
 static VkCommandPool g_upool; static uint64_t g_uval; static int g_ui = -1; static unsigned g_unext;   // g_ui: the open batch's slot (-1: none); replay thread only
-static uint64_t g_n_ubatch, g_n_uwait, g_uwait_ns;
+static uint64_t g_n_ubatch, g_n_uwait, g_uwait_ns, g_n_ucmdsent, g_n_ureset; static uint32_t g_ucmds;   // g_ucmds: copies in the open batch
 static int up_wait(uint64_t v) {   // 1 = the upload timeline reached v
     if (up_done() >= v) return 1;
     VkSemaphoreWaitInfo wi = {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &g_utl, .pValues = &v};
@@ -1194,6 +1391,11 @@ static int up_wait(uint64_t v) {   // 1 = the upload timeline reached v
     return !r || vka_hung();
 }
 int vka_up_on(void) { return VKA_ENV("DM_VK_UPLOAD_BATCH", 1) != 0; }
+static void up_release_done(void) {   // the sent batches the GPU has run: their command buffers reset (what the driver keeps for their copies goes back)
+    if (!g_upool) return;
+    uint64_t done = up_done();
+    for (int i = 0; i < NUP; i++) if (i != g_ui && g_ub[i].dirty && g_ub[i].val && g_ub[i].val <= done) { vk.vkResetCommandBuffer(g_ub[i].cb, vka_cb_reset_flags()); g_ub[i].dirty = 0; g_n_ureset++; }
+}
 VkCommandBuffer vka_up_begin(void) {
     if (vka_hung()) return VK_NULL_HANDLE;
     if (g_ui < 0) {
@@ -1214,10 +1416,12 @@ VkCommandBuffer vka_up_begin(void) {
         if (g_ub[k].val && !up_wait(g_ub[k].val)) return VK_NULL_HANDLE;   // (its batch still runs: the caller records into the submission)
         if (vka_hung()) return VK_NULL_HANDLE;
         g_unext++;
-        vk.vkResetCommandBuffer(g_ub[k].cb, vka_cb_reset_flags());
+        up_release_done();
+        if (g_ub[k].dirty) { vk.vkResetCommandBuffer(g_ub[k].cb, vka_cb_reset_flags()); g_ub[k].dirty = 0; }
         VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+        g_ub[k].dirty = 1;   // (a failed begin leaves it to be reset too)
         if (vk.vkBeginCommandBuffer(g_ub[k].cb, &bi)) return VK_NULL_HANDLE;
-        g_ui = (int)k;
+        g_ui = (int)k; g_ucmds = 0;
     }
     vka_scr_up = 1;
     return g_ub[g_ui].cb;
@@ -1234,9 +1438,12 @@ VkCommandBuffer vka_up_cur(VkCommandBuffer cb) {   // the open batch when cb was
 }
 VkCommandBuffer vka_up_point(VkCommandBuffer cb) {
     if (g_ui < 0 || cb != g_ub[g_ui].cb) return cb;
+    g_ucmds++;   // (a point follows each copy of an upload's loop)
     pthread_mutex_lock(&g_smu); VkDeviceSize n = g_ubytes; pthread_mutex_unlock(&g_smu);
-    double mb = VKA_ENVF("DM_VK_UPLOAD_BATCH_MB", 64.0);
-    if ((double)n < mb * 1048576.0) return cb;
+    double mb = vkhw_upload_mb(VKA_ENVF("DM_VK_UPLOAD_BATCH_MB", NAN), vka_load_staging(), 64.0, VKHW_LOAD_BATCH_MB); int cmax = VKA_ENV("DM_VK_UPLOAD_BATCH_CMDS", V.driver_id == VK_DRIVER_ID_MESA_PANVK ? 256 : 0);
+    int by_cmds = cmax > 0 && g_ucmds >= (uint32_t)cmax;
+    if ((double)n < mb * 1048576.0 && !by_cmds) return cb;
+    if (by_cmds && (double)n < mb * 1048576.0 && !g_n_ucmdsent++) VLOG("upload batch sent at %u copies (%.1f MiB of staging): DM_VK_UPLOAD_BATCH_CMDS=%d copies a batch at most (0: by staging alone)", g_ucmds, n / 1048576.0, cmax);
     vka_up_flush();
     VkCommandBuffer nb = vka_up_begin(); return nb ? nb : up_fallback();
 }
@@ -1273,7 +1480,7 @@ void vka_up_flush(void) {
 // replay thread holds no lock (vka_tex_get after the table lock, chunk, the commit): the present and other threads that take the image table do not wait for the GPU
 void vka_up_throttle(void) {
     if (!g_utl) return;
-    double cap = VKA_ENVF("DM_VK_UPLOAD_INFLIGHT_MB", 256.0) * 1048576.0;
+    double cap = vkhw_upload_mb(VKA_ENVF("DM_VK_UPLOAD_INFLIGHT_MB", NAN), vka_load_staging(), 256.0, VKHW_LOAD_INFLIGHT_MB) * 1048576.0;
     for (;;) {
         uint64_t udone = up_done(), oldest = UINT64_MAX; VkDeviceSize fl = 0;
         pthread_mutex_lock(&g_smu);

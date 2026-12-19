@@ -58,14 +58,16 @@ typedef struct { uint32_t magic, pad; samp_par p; } samp_t;                     
 // The per-stage shader keys are not kept in prog_t: the game's real NVNprogram may be smaller than the header's 0xC0 (growing prog_t corrupted the adjacent object in Mario); see prog_keys in hle_nvn.c
 typedef struct { uint32_t magic, nstage; NVNshaderData sd[6]; uint64_t serial; } prog_t;     FITS(prog_t, NVNprogram);   // serial: table key for the replay layer's resolved result
 
-typedef struct { uint32_t magic, fenced; uint64_t fence; } sync_t;   /* fenced 2: by WindowAcquireTexture; PEANUTS: 3 from a GL fence, fence = the GL layer's handle (hle_nvn.c GL interop) */                           FITS(sync_t, NVNsync);
+typedef struct { uint32_t magic, fenced; uint64_t fence; } sync_t;   /* fenced 2: by WindowAcquireTexture; 4: a deferred acquire wait, fence = its id (nvn_acq.h); PEANUTS: 3 from a GL fence, fence = the GL layer's handle (hle_nvn.c GL interop) */                           FITS(sync_t, NVNsync);
+// A GPU wait on a sync WindowAcquireTexture handed out (fenced 4; hle_nvn.c): the fence it stands for, and the present of the texture still to wait for (0: none)
+void nvn_acq_gpu_wait(const sync_t *s, uint64_t *fence, uint64_t *ticket);
 typedef struct { const pool_t *pool; int64_t off; } ev_builder_t;                             FITS(ev_builder_t, NVNeventBuilder);
-typedef struct { uint32_t magic; volatile uint32_t *val; } ev_t;                              FITS(ev_t, NVNevent);
+typedef struct { uint32_t magic; volatile uint32_t *val; const pool_t *pool; int64_t off; } ev_t; FITS(ev_t, NVNevent);
 
 typedef struct { NVNdevice *dev; void *native; int32_t ntex, interval; NVNtexture *tex[4]; } win_builder_t;
 FITS(win_builder_t, NVNwindowBuilder);
 // avail[i]: time at which swapchain image i can be acquired again (ns, monotonic clock) = its display time + one present period; pace: target time of this window's present pacer
-typedef struct { uint32_t magic; void *native; int32_t ntex, interval, next, crop[4]; NVNtexture *tex[4]; uint64_t presents, avail[4], pace, ticket[4], pfence[4]; int32_t origin_ll; } win_t;   // ticket[i]: ticket of the most recent present of image i; pfence[i]: the last fence reserved when it was presented
+typedef struct { uint32_t magic; void *native; int32_t ntex, interval, next, crop[4]; NVNtexture *tex[4]; uint64_t presents, avail[4], pace, ticket[4], pfence[4], acq, successor[4], successor_fence[4]; int32_t origin_ll; } win_t;   // ticket[i]: ticket of the most recent present of image i; pfence[i]: the last fence reserved when it was presented; acq: its deferred acquire wait not waited for yet (nvn_acq.h id, 0: none); successor[i] / successor_fence[i]: the first present after image i's and its fence
 FITS(win_t, NVNwindow);   // PEANUTS: origin_ll, the device origin when the window was initialized (hle_nvn.c nvnWindowInitialize)
 
 // Command buffer: commands are written into the command memory given by the game (AddCommandMemory), handle = segment start address; when it runs out, the game is called back for more memory
@@ -83,6 +85,8 @@ typedef struct {
     int32_t tex_base, samp_base;         // Host-table bases of the texture / sampler pool this command buffer last bound (hle_nvn.c dpool_add; 0 = the first pool of its kind)
     size_t ctl_size;                     // Bytes in the last control memory block supplied by the game (the host records no control commands)
     int64_t copy_row, copy_img;          // PEANUTS: the last SetCopyRowStride / SetCopyImageStride recorded (0: none, tightly packed), for the bytes a buffer ↔ texture copy names (hle_nvn.c copy_span)
+    uint64_t mem_size;                   // GetCommandMemorySize: used + free as of the last segment switch (AddCommandMemory, a host-lent segment, a lent room's tail given back), then fixed until the next one, as on NVN.
+                                         // One aligned store per switch: a thread reading it while another records into the buffer sees a steady value (hle_nvn.c, at GetCommandMemorySize)
 } cmd_t;                                                                                   FITS(cmd_t, NVNcommandBuffer);
 
 // ---------- State objects (defaults follow the NVN / GL defaults) ----------
@@ -234,11 +238,13 @@ int mtl_warm_wait(int timeout_ms);
 int mtl_link_active(void);
 int mtl_link_wait_tick(int vsyncs, uint64_t timeout_ns);   // vsyncs = the game's present interval
 int mtl_link_wait_ticks(int ticks, uint64_t timeout_ns);   // the same in the display link's own ticks
+int mtl_link_ready_tick(int vsyncs);   // whether mtl_link_wait_tick would return at once (no wait, no tick taken: a zero-timeout nvnSyncWait on an acquire sync)
+int mtl_link_ready_ticks(int ticks);   // the same in the display link's own ticks
 int mtl_link_rate(void);   // the display link's rate: 120, 60 or 30 Hz
 double mtl_presented_time(uint64_t n);
 int mtl_link_tick(uint64_t n, double *target, double *lead_ms, int *ticks, double *gap_ms);   // the display-link tick that took the n-th present (0 = none: no display link, or not taken yet)
 int mtl_link_stalled(void);   // the display link is silent (background, occluded window, a stall) and queued frames are dropped instead of shown
-int mtl_snap_on(void); uint64_t mtl_snap_acquire_wait(void);   // present snapshots (DM_PRESENT_SNAP): on, and acquire's wait for ring capacity (returns ns spent pacing)
+int mtl_snap_on(void); uint64_t mtl_snap_acquire_wait(void); int mtl_snap_acquire_ready(void);   // present snapshots (DM_PRESENT_SNAP): on, acquire's wait for ring capacity (returns ns spent pacing), and whether it would return at once
    // Actual presentation time (seconds) of the n-th present (counted from 1); 0 = not ready, −1 = dropped
 // Texture release (at Finalize)
 void mtl_tex_init(const tex_t *t);      // TextureInitialize: the serial belongs to a live texture object until mtl_tex_release
@@ -276,7 +282,7 @@ int prog_key_ready(const prog_t *p, unsigned stage);   // PEANUTS: the key was m
 void nvn_ctl_lens(const void *control, uint32_t *nctl, uint32_t *ncode);   // a control section's bytes in the shader key and its code area's length (NVN or NVN2), hle_nvn.c
 void mtl_reg_samp(int id, const samp_par *p);
 void mtl_prog_release(prog_t *p);
-void mtl_prog_forget(const prog_t *p);   // program finalize, submit lock held: drop it from every queue's bindings
+void mtl_prog_forget(const prog_t *p, uint64_t serial);   // program finalize, submit lock held: drop it from every queue's bindings (serial: the one it retires, or 0; nvn_progsnap.h nvn_prog_bound_gone)
 void mtl_prog_prefetch(const prog_t *p);   // loads a new program's shader libraries in the background (nvn_mtl.m)
 // New serial (> 0, globally increasing)
 uint64_t nvn_new_serial(void);

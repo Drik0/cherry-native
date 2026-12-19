@@ -9,8 +9,9 @@ typedef struct {   // what a graphics pipeline is made from beyond its shaders a
     uint32_t cfmt[8], dfmt, sfmt;     // attachment formats (VK_FORMAT_UNDEFINED = none)
     uint8_t ncolor, samples, topo, poly_mode, depth_clamp, a2c, logic_en, logic_op, gl_depth, fs_variant, alpha_func, gs_fx;   // fs_variant: DMSH_VK_MOD_*; alpha_func: NVN_ALPHA_FUNC_* or 0; gs_fx: 1 = the geometry module with the claim (vka_shader_gs_module)
     uint32_t vin_u, vin_s;            // float vertex inputs fed UINT / SINT formats: retyped in the vertex module (vka_spvpatch.c), by location
-    uint32_t patch_cp;                // input control points, in the former padding before tex_u; zero for other topologies
-    uint64_t tex_u[5], tex_s[5];      // float textures and images bound to UINT / SINT texture views: retyped in their stage's module (vka_shader_tex_module), by binding range
+    uint8_t patch_cp, tess_mode, pad_tess[2];   // input control points and the NVN2 tessellation modes (vka_tess.h), in the former padding before tex_u; zero for other topologies
+    uint64_t tex_u[5], tex_s[5];      // float textures and images bound to UINT / SINT texture views: retyped in their stage's module (vka_shader_tex_module), by binding range.
+                                      // A bit in both: a rectangle texture, its samples normalized there (vka_spvpatch.h vka_spv_tex_variant)
                                       // (DMSH_VK_STAGE_BINDINGS each: vertex or mesh, tess control or task, tess evaluation, geometry, fragment) and binding in it
     struct { uint8_t en, src, dst, op, srca, dsta, opa, mask; } att[8];
     uint32_t vin_static;              // no vertex input dynamic state: the attributes and bindings below are part of the pipeline

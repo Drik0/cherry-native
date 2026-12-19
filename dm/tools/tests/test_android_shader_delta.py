@@ -366,6 +366,23 @@ class Launcher(unittest.TestCase):
         p.write_bytes(b'not a library' * 20)
         self.assertEqual(self.java('header', p), 'null')
 
+    def test_generated_scan_must_match_the_host_choice(self):
+        pack = self.tmp / 'scanned'
+        cur, abi, inputs = '333333333333', 'abcdef123456', '0123456789ab'
+        path = pack / 'shaders/v-111111111111/dmsh_vk.lib'
+        write_lib(path, '111111111111', abi=abi, inputs=inputs, shaders=[('00000000000000aa', [spirv(20, 1)], b'')])
+        def scan(game=GAME, expected=abi, digest=inputs, count=1):
+            return self.java('scan', pack, game, cur, expected, digest, count)
+        self.assertEqual(scan(), 'v-111111111111')
+        for other in (scan(game='0100000000000000'), scan(expected=cur), scan(digest=cur), scan(count=2), scan(count=0)):
+            self.assertEqual(other, 'none')
+        mark = path.with_name('sampled-keep.json')
+        mark.write_text('{}')
+        self.assertEqual(scan(), 'none')
+        mark.unlink()
+        path.write_bytes(path.read_bytes()[:-1])
+        self.assertEqual(scan(), 'none')
+
     def test_playable(self):
         pack = self.tmp / 'pack'; abi = delta.abi_digest(); cur = '76b097613f15'
         sh = [('00000000000000aa', [spirv(10, 1)], b'')]
@@ -825,7 +842,9 @@ class RequireAll(unittest.TestCase):
         self.assertIn("_excuse = MANIFEST or load_manifest()[0]", src, 'a key list\'s build takes them from the manifest too')
         self.assertIn("MANIFEST, _why = (None, 'DMSH_VK_RAW') if RAW else load_manifest()", src, 'a key list uses the manifest (no "a key list" exception)')
         self.assertIn('delta.check(MANIFEST, keys, _hashes)', src)
-        self.assertIn('delta.reuse_candidates(MANIFEST, keys, heads)', src)
+        self.assertIn("**(_local or {}), **(MANIFEST['hashes'] if MANIFEST else {})", src)
+        self.assertIn('delta.reuse_candidates(_expected, keys, heads)', src)
+        self.assertIn('delta.find_entry(_expected, k, _libs, zstd)', src)
         req = next(l for l in src.splitlines() if "os.environ.get('DMSH_VK_REQUIRE_ALL') == '1'" in l and l.startswith('if '))
         self.assertNotIn('want', req, 'REQUIRE_ALL holds for a key list (a selected set) too: Pokopia\'s card said Ready with 3,384 failed shaders')
         self.assertIn('if not entry_as_manifest(', (REPO / 'dm/gfx/tools/vk_android_delta.py').read_text(), 'the delta check takes a "-" shader not built as the manifest has it')

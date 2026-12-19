@@ -76,6 +76,9 @@ static int mp(uintptr_t a, size_t len, int prot) {
         err = errno ? errno : -1;
         atomic_store(&g_mp_errno, err); atomic_store(&g_mp_fail_a, a); atomic_store(&g_mp_fail_n, len); atomic_store(&g_mp_fail_prot, prot); atomic_fetch_add(&g_mp_fail, 1);
     }
+#if defined(__ANDROID__)
+    else { void dm_prot_known(uintptr_t a, size_t n, int prot); dm_prot_known(a, len, prot); }   // (vka_mem.c: the placement of pools need not read the protection back)
+#endif
     atomic_fetch_add(&g_mp_ticks, plat_abs_time() - t); atomic_fetch_add(&g_mp_calls, 1); atomic_fetch_add(&g_mp_pages, len >> g_shift);
     errno = saved;
     return err;

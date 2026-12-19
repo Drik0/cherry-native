@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ELDEN RING's own settings (EldenSettings) and the join screen's Docked button (CtrlScreen) -->
+<resources>
+    <string name="er_output">게임 출력</string>
+    <string name="er_scene">3D 장면</string>
+    <string name="er_scene_dynamic">동적 (게임 자체 설정)</string>
+    <string name="er_default">기본값</string>
+    <string name="er_next_start">낮을수록 GPU 부담이 줄어듭니다. 다음 실행부터 적용됩니다.</string>
+    <string name="er_fps60">엔진 타이밍 60fps</string>
+    <string name="er_fps60_on">게임이 60fps로 진행됩니다. 다음 실행부터 적용됩니다.</string>
+    <string name="er_fps60_off">게임 자체의 30 또는 40fps 제한을 유지합니다.</string>
+    <string name="ctrl_dock">Dock으로 전환</string>
+    <string name="ctrl_dock_hint">게임이 컨트롤러를 다시 요청했습니다. 일부 게임은 휴대 모드에서 한 명만 받습니다. Dock으로 전환한 뒤 OK를 누르세요.</string>
+</resources>

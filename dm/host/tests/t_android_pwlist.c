@@ -41,7 +41,7 @@ static void test_compute_images(void) {
           && !memcmp(kb, &first, sizeof first), "typed compute round trip");
     CHECK(vka_pw_hash(&r, &first) != vka_pw_hash(&r, &second), "different format masks identify different pipelines");
     first.sint_mask = first.uint_mask;
-    CHECK(!vka_pw_rec_ok(&r, (const uint8_t *)&first), "overlapping signed and unsigned texture bindings rejected");
+    CHECK(vka_pw_rec_ok(&r, (const uint8_t *)&first), "a rectangle texture (a binding in both masks)");
     r.klen--;
     CHECK(!vka_pw_rec_ok(&r, (const uint8_t *)&second), "short image mask is rejected");
 }
@@ -60,12 +60,12 @@ static void test_records(void) {
     bad = m; bad.inst[0] = 1; CHECK(!vka_pw_rec_ok(&bad, (const uint8_t *)&k), "a mesh record is never instanced");
     bad = g; bad.kind = 3; CHECK(!vka_pw_rec_ok(&bad, (const uint8_t *)&k), "an unknown kind is skipped (a newer host's)");
     bad = c; bad.klen = 8; CHECK(!vka_pw_rec_ok(&bad, (const uint8_t *)&k), "a compute record has no key bytes or its two masks");
-    // A compute pipeline with retyped images (vka_pso.c pw_note_cs): its uint / int masks as 16 key bytes; some binding retyped, none both
+    // A compute pipeline with retyped images (vka_pso.c pw_note_cs): its uint / int masks as 16 key bytes; some binding retyped
     pwrec cm = c; cm.klen = VKA_PW_CS_MASKS; uint64_t mk[2] = {0x4, 0x10};
     CHECK(vka_pw_rec_ok(&cm, (const uint8_t *)mk), "compute record with retype masks");
     uint64_t mz[2] = {0, 0}, mb[2] = {0x4, 0x4};
     CHECK(!vka_pw_rec_ok(&cm, (const uint8_t *)mz), "retype masks that retype nothing");
-    CHECK(!vka_pw_rec_ok(&cm, (const uint8_t *)mb), "a binding retyped both uint and int");
+    CHECK(vka_pw_rec_ok(&cm, (const uint8_t *)mb), "a rectangle texture (a binding in both masks)");
     CHECK(vka_pw_hash(&c, "") != vka_pw_hash(&cm, mk), "a retyped compute pipeline is another record than the base one");
     uint64_t mk2[2] = {0x4, 0x20}; CHECK(vka_pw_hash(&cm, mk) != vka_pw_hash(&cm, mk2), "the masks are part of the identity");
     bad = g; bad.klen = 8; CHECK(!vka_pw_rec_ok(&bad, (const uint8_t *)&k), "a key cut short");

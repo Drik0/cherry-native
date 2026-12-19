@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <string.h>
 #include "vka_gkey.h"
+#include "vka_tess.h"
 
 enum { VKA_PW_GFX = 0, VKA_PW_CS = 1, VKA_PW_MESH = 2, VKA_PW_CS_IMAGE = 3 };
 typedef struct { uint64_t uint_mask, sint_mask; } vka_pw_images;
@@ -49,18 +50,18 @@ enum { VKA_PW_TOPO_MAX = 10 /* PATCH_LIST */, VKA_PW_POLY_MAX = 2 /* POINT */, V
 // A record of a file before it is used: a file from another build, a truncated or damaged one must not reach pstate_fill (an ncolor of 200 indexes past cf[8]). 0 = skipped
 static inline int vka_pw_rec_ok(const pwrec *r, const uint8_t *kb) {
     if (r->kind > VKA_PW_CS_IMAGE || !r->key[0] || r->klen > sizeof(vka_gkey)) return 0;
-    if (r->kind == VKA_PW_CS) {   // no key bytes, or the retype masks: some binding retyped, none both uint and int
+    if (r->kind == VKA_PW_CS) {   // no key bytes, or the retype masks: some binding retyped or, in both, normalized (a rectangle texture)
         if (r->klen == 0) return 1;
         if (r->klen != VKA_PW_CS_MASKS) return 0;
         uint64_t m[2]; memcpy(m, kb, sizeof m);
-        return (m[0] | m[1]) && !(m[0] & m[1]);
+        return (m[0] | m[1]) != 0;
     }
     if (r->kind == VKA_PW_CS_IMAGE) {
         if (!kb || r->klen != sizeof(vka_pw_images) || r->inst[0] || r->inst[1] ||
                 r->key[1] || r->key[2] || r->key[3] || r->key[4]) return 0;
         vka_pw_images image;
         memcpy(&image, kb, sizeof image);
-        return (image.uint_mask | image.sint_mask) && !(image.uint_mask & image.sint_mask);
+        return (image.uint_mask | image.sint_mask) != 0;
     }
     if (r->kind == VKA_PW_MESH && (!r->key[1] || r->key[3] || r->key[4] || r->inst[0] || r->inst[1])) return 0;   // a mesh pipeline: mesh, fragment, task; never instanced
     if (r->klen < offsetof(vka_gkey, va)) return 0;
@@ -70,6 +71,7 @@ static inline int vka_pw_rec_ok(const pwrec *r, const uint8_t *kb) {
     if (k.topo == VKA_PW_TOPO_MAX) {
         if (r->kind != VKA_PW_GFX || !r->key[3] || !r->key[4] || !k.patch_cp || k.patch_cp > VKA_MAX_PATCH_SIZE) return 0;
     } else if (k.patch_cp) return 0;
+    if (!vka_tess_mode_valid(k.tess_mode) || (k.tess_mode && !k.patch_cp)) return 0;
     if (k.depth_clamp > 1 || k.a2c > 1 || k.logic_en > 1 || k.gl_depth > 1 || k.gs_fx > 1 || k.vin_static > 1) return 0;
     for (int i = 0; i < 8; i++) if (k.att[i].en > 1 || k.att[i].src > VKA_PW_BLENDF_MAX || k.att[i].dst > VKA_PW_BLENDF_MAX || k.att[i].srca > VKA_PW_BLENDF_MAX
                                     || k.att[i].dsta > VKA_PW_BLENDF_MAX || k.att[i].op > VKA_PW_BLENDOP_MAX || k.att[i].opa > VKA_PW_BLENDOP_MAX) return 0;

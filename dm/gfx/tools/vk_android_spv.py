@@ -30,7 +30,7 @@ CAPS = {1: 'Shader', 2: 'Geometry', 3: 'Tessellation', 25: 'ImageGatherExtended'
         68: 'GroupNonUniformQuad', 4423: 'SubgroupBallotKHR', 4431: 'SubgroupVoteKHR', 5251: 'GeometryShaderPassthroughNV', 5254: 'ShaderViewportIndexLayerEXT',
         5255: 'ShaderViewportMaskNV', 5347: 'PhysicalStorageBufferAddresses', 5363: 'FragmentShaderSampleInterlockEXT', 5372: 'FragmentShaderShadingRateInterlockEXT',
         5378: 'FragmentShaderPixelInterlockEXT', 5379: 'DemoteToHelperInvocation', 6022: 'CooperativeMatrixKHR', 6033: 'AtomicFloat32AddEXT',
-        5013: 'ImageGatherBiasLodAMD', 5568: 'IntegerFunctions2INTEL', 5283: 'MeshShadingEXT'}
+        5016: 'Int64ImageEXT', 5013: 'ImageGatherBiasLodAMD', 5568: 'IntegerFunctions2INTEL', 5283: 'MeshShadingEXT'}
 
 
 def string_at(words, i):
@@ -208,7 +208,7 @@ class Module:
         return u
 
 
-def pool_ubo_textures(m):
+def pool_ubo_textures(m, push_bank=None):
     """BindlessToArray lowers a dynamic guest UBO handle to min(2 * vec + (lane >> 1), 31). That table
     covers only 256 bytes. Recover the original vec4 and lane from that expression and read the handle
     at its actual address, even when it is in the high word. Leave every other descriptor form alone."""
@@ -220,9 +220,9 @@ def pool_ubo_textures(m):
             continue
         stage, slots, handle = match[1], int(match[2]), int(match[3], 16)
         bank, sampler_bank = slots & 0xffff, (slots >> 16) - 1
-        if not 3 <= bank <= 16 or handle & 0x3fff:
+        if (not 3 <= bank <= 16 and bank != push_bank) or handle & 0x3fff:
             continue
-        split = handle >> 28 == 1 and (sampler_bank == 2 or 3 <= sampler_bank <= 16)
+        split = handle >> 28 == 1 and (sampler_bank in (2, push_bank) or 3 <= sampler_bank <= 16)
         if not (split or (handle == 0 and slots == bank)):
             continue
         tables[r['id']] = (stage, bank, sampler_bank if split else None, (handle >> 14) & 0x3fff)
@@ -250,7 +250,10 @@ def pool_ubo_textures(m):
     uses = m.uses()
     def literal_reference(x, ident):
         op = x[0] & 0xffff
-        return (op in (OP_CONSTANT, OP_CAPABILITY, OP_EXTENSION, OP_NAME, OP_MEMBER_DECORATE, OP_EXECUTION_MODE)
+        # Type declarations cannot consume a descriptor pointer value. In particular,
+        # the Workgroup storage class in OpTypePointer can look like a use of ID 4.
+        return (OP_TYPE_VOID <= op <= OP_TYPE_POINTER
+                or op in (OP_CONSTANT, OP_CAPABILITY, OP_EXTENSION, OP_NAME, OP_MEMBER_DECORATE, OP_EXECUTION_MODE)
                 or (op == OP_EXT_INST and ident not in x[5:])
                 or (op == OP_COMPOSITE_EXTRACT and x[3] != ident))
     loads = {}
@@ -505,6 +508,83 @@ def vec4_const(m, f32, vals):
     return c
 
 
+PER_VERTEX_BASE = 64   # Ryujinx Declarations.cs PerVertexLocationBase: input k (= 3 * attribute + vertex) of LDTRAM is at Location 64 + k, named dm_pv<attribute>_<vertex>
+
+
+def per_vertex_inputs(m):
+    """350: a pixel shader's reads of an attribute as each vertex of the triangle holds it (LDTRAM, InstEmitAmpereMem.cs ALdTram), with the barycentric weights (BaryCoordKHR) it
+    combines them by. The translator gives each (attribute L, vertex v) a flat vec4 input of its own at Location 64 + 3 L + v, which only the Mac's rewrite turns into Metal's
+    vertex_value (dmsh_rewrite.per_vertex); on Vulkan they stayed there, past every driver's output locations (Qualcomm's: 32), and pipeline creation failed (Resident Evil 4,
+    -13: six pipelines of its first scene; 7,225 of its 18,248 pixel shaders read a vertex's attribute). Vulkan's exact form, PerVertexKHR, needs
+    VK_KHR_fragment_shader_barycentric, which Qualcomm's driver does not have (SM8750, its 2026 driver: vka_dev.c logs it); the library is one for every device. So each attribute
+    becomes the ordinary interpolated input at Location L, which the vertex shader's output L feeds, every vertex's read giving it, and the weights the constant (1/3, 1/3, 1/3):
+    the weighted sum the shader forms, sum of w_v * a_v, is then exactly the interpolated attribute. A use that is not linear in the vertices' values (their minimum, a
+    provoking-vertex choice) gets the interpolated value instead: a workaround for the driver limit, open where a game needs the exact values. An attribute L that the shader
+    also reads interpolated reads that same input. -> the attributes rewritten"""
+    OP_NAME_, OP_DECORATE_, OP_ACCESS_CHAIN_, OP_IN_BOUNDS_, OP_TYPE_POINTER_, OP_TYPE_FLOAT_ = 5, 71, 65, 66, 32, 22
+    DEC_LOCATION_, DEC_FLAT, DEC_BUILTIN_, BUILTIN_BARY, BUILTIN_BARY_NOPERSP, SC_INPUT_, SC_PRIVATE_ = 30, 14, 11, 5286, 5287, 1, 6
+    if m.model != 'ps': return []
+    ins = m.io(SC_INPUT_)
+    groups = {}
+    for loc, (v, t) in ins.items():
+        if loc >= PER_VERTEX_BASE and m.names.get(v, '').startswith('dm_pv'): groups.setdefault((loc - PER_VERTEX_BASE) // 3, {})[(loc - PER_VERTEX_BASE) % 3] = (v, t)
+    groups = {a: g for a, g in groups.items() if a < PER_VERTEX_BASE}
+    old = {}   # old per-vertex variable -> the input it reads now
+    new_vars = []
+    for a, g in sorted(groups.items()):
+        if a in ins: nv = ins[a][0]   # the shader reads the attribute interpolated too: that input
+        else:
+            vt = next(iter(g.values()))[1]
+            pin = m.add_type(OP_TYPE_POINTER_, SC_INPUT_, vt)
+            nv = m.new_id(); m._insert_decl([4 << 16 | OP_VARIABLE, pin, nv, SC_INPUT_]); m.vars[nv] = (pin, SC_INPUT_)
+            at = next(k for k, y in enumerate(m.ins) if y[0] & 0xffff == OP_DECORATE_)
+            name = lit_string(f'dm_vertexattr{a}')
+            m.ins[at:at] = [[(2 + len(name)) << 16 | OP_NAME_, nv, *name], [4 << 16 | OP_DECORATE_, nv, DEC_LOCATION_, a]]
+            new_vars.append(nv)
+        for ov, _ in g.values(): old[ov] = nv
+    bary = {vid for vid in m.interface() if m.vars.get(vid, (0, 0))[1] == SC_INPUT_ and m.decos.get(vid, {}).get(DEC_BUILTIN_) in ([BUILTIN_BARY], [BUILTIN_BARY_NOPERSP])}
+    if not old and not bary: return []
+    priv = {}   # Input pointer type -> Private pointer type, for the weights' variable and its chains
+    def private_ptr(pt):
+        if pt not in priv: priv[pt] = m.add_type(OP_TYPE_POINTER_, SC_PRIVATE_, m.pointee(pt)[1])
+        return priv[pt]
+    third = None
+    if bary:
+        f32 = m.find_type(OP_TYPE_FLOAT_, 32) or m.add_type(OP_TYPE_FLOAT_, 32)
+        v3 = m.add_type(OP_TYPE_VECTOR, f32, 3)
+        k = m.add_const(f32, struct.unpack('<I', struct.pack('<f', 1.0 / 3.0))[0])
+        third = m.new_id(); m._insert_decl([6 << 16 | OP_CONSTANT_COMPOSITE, v3, third, k, k, k])
+        for vid in bary: private_ptr(m.vars[vid][0])
+        reach = set(bary)   # every chain's pointer type made before the walk below: add_type inserts into m.ins, which the walk must not see change
+        for x in list(m.ins):
+            if x[0] & 0xffff in (OP_ACCESS_CHAIN_, OP_IN_BOUNDS_) and x[3] in reach: reach.add(x[2]); private_ptr(x[1])
+    out, moved, chains = [], [], set(bary)
+    for x in m.ins:
+        op = x[0] & 0xffff
+        if op == OP_VARIABLE and len(x) >= 4 and x[2] in old: continue
+        if op in (OP_NAME_, OP_DECORATE_) and x[1] in old: continue
+        if op == OP_DECORATE_ and x[1] in bary and x[2] == DEC_BUILTIN_: continue
+        if op == OP_VARIABLE and len(x) >= 4 and x[2] in bary:   # the weights: a private variable holding (1/3, 1/3, 1/3), declared after its new types
+            moved.append([5 << 16 | OP_VARIABLE, private_ptr(x[1]), x[2], SC_PRIVATE_, third]); continue
+        if op in (OP_ACCESS_CHAIN_, OP_IN_BOUNDS_):
+            if x[3] in old: x = [x[0], x[1], x[2], old[x[3]], *x[4:]]   # each old variable was one vertex's vec4: the same indices into the interpolated input
+            elif x[3] in chains: chains.add(x[2]); x = [x[0], private_ptr(x[1]), *x[2:]]
+        elif op == OP_LOAD and x[3] in old: x = [x[0], x[1], x[2], old[x[3]], *x[4:]]
+        out.append(x)
+    m.ins = out
+    for x in moved: m._insert_decl(x)
+    # no BaryCoordKHR or PerVertexKHR is left: the capability and extension go too, or a device without them refuses the module
+    m.ins = [x for x in m.ins if not (x[0] & 0xffff == OP_CAPABILITY and x[1] == 5284) and not (x[0] & 0xffff == OP_EXTENSION and string_at(x, 1)[0] in ('SPV_KHR_fragment_shader_barycentric', 'SPV_NV_fragment_shader_barycentric'))]
+    m.index()
+    gone = set(old) | bary
+    iface = [v for v in m.interface() if v not in gone] + [v for v in new_vars if v not in m.interface()]
+    _, k = string_at(m.entry, 3)
+    ep = m.entry[:k] + iface; ep[0] = len(ep) << 16 | (ep[0] & 0xffff)
+    for i, x in enumerate(m.ins):
+        if x is m.entry: m.ins[i] = ep; break
+    m.index()
+    return sorted(groups)
+
 def init_outputs(m, extra_locations=()):
     """Vertex outputs start as (0, 0, 0, 1) before the body runs, as an unwritten component reads on the hardware (dmsh_build.py vs_init); extra_locations get new
     vec4 outputs holding that value, for paired pixel shaders that read what this shader does not write (vs_pad). → the locations added"""
@@ -662,6 +742,78 @@ def subgroup_used(m):
         any(x[0] & 0xffff == OP_MEMBER_DECORATE and x[3] == DEC_BUILTIN and x[4] in SUBGROUP_BUILTINS for x in m.ins)
 
 
+def wide_image_atomics(m):
+    """Fold the translator's discarded Rg32ui reduction marker into a single R64ui atomic.
+    The two unsigned operations encode low and high halves. Their bounds check stays in place.
+    Only the marked variables change type, even when another image shares the original type."""
+    images = {i for i, x in m.types.items() if x[0] & 0xffff == OP_TYPE_IMAGE and x[7:9] == [2, 35] and m.int_type(x[2]) == (32, 0)}
+    if not images: return 0
+    candidates = {v: m.pointee(p)[1] for v, (p, sc) in m.vars.items() if sc == SC_UNIFORM_CONSTANT and m.pointee(p)[1] in images}
+    pairs = {}
+    for i, x in enumerate(m.ins):
+        if x[0] & 0xffff != OP_IMAGE_TEXEL_POINTER or x[3] not in candidates: continue
+        a, b = m.ins[i+1:i+3]
+        if (a[0] & 0xffff not in (237, 239) or len(a) != 7 or a[:2] != b[:2] or a[3:6] != b[3:6] or
+                a[3] != x[2] or m.int_type(a[1]) != (32, 0)):
+            raise ValueError('unpaired wide image atomic')
+        pairs[x[2]] = (x, a, b)
+    if not pairs: return 0
+    targets = {x[3] for x, _, _ in pairs.values()}
+    # Reject other uses of the image, pointer or either discarded result. A size query
+    # through OpLoad is the translator's guard. Counting includes each result definition.
+    refs = collections.Counter()
+    body = False
+    for x in m.ins:
+        if x[0] & 0xffff == OP_FUNCTION: body = True
+        if not body: continue
+        refs.update(maybe_ids(x))
+    queries = collections.Counter(x[3] for x in m.ins if x[0] & 0xffff == 104)  # OpImageQuerySize
+    allowed = collections.Counter(x[3] for x, _, _ in pairs.values())
+    for x in m.ins:
+        if x[0] & 0xffff == OP_LOAD and x[3] in targets:
+            if refs[x[2]] != 1 + queries[x[2]]: raise ValueError('mixed use of wide atomic image')
+            allowed[x[3]] += 1
+    if any(refs[v] != allowed[v] for v in targets): raise ValueError('indirect use of wide atomic image')
+    if any(refs[x[2]] != 3 or refs[a[2]] != 1 or refs[b[2]] != 1 for x, a, b in pairs.values()):
+        raise ValueError('wide reduction pointer or result reused')
+
+    u64 = m.add_type(OP_TYPE_INT, 64, 0)
+    ptr = m.add_type(OP_TYPE_POINTER, 11, u64)  # Image
+    changed = {}
+    for v in sorted(targets):
+        image = m.types[candidates[v]]
+        t = m.add_type(OP_TYPE_IMAGE, u64, *image[3:8], 40)  # R64ui
+        changed[v] = (t, m.add_type(OP_TYPE_POINTER, SC_UNIFORM_CONSTANT, t))
+    vec = m.add_type(OP_TYPE_VECTOR, m.find_type(OP_TYPE_INT, 32, 0), 2)
+    # Move just the changed globals behind their new type declarations.
+    out, globals_ = [], []
+    for x in m.ins:
+        op = x[0] & 0xffff
+        if op == OP_VARIABLE and x[2] in targets:
+            x[1] = changed[x[2]][1]
+            globals_.append(x)
+            continue
+        if op == OP_FUNCTION and globals_:
+            out.extend(globals_)
+            globals_.clear()
+        if op == OP_LOAD and x[3] in targets: x[1] = changed[x[3]][0]
+        if op == OP_IMAGE_TEXEL_POINTER and x[2] in pairs:
+            _, a, b = pairs[x[2]]
+            x[1] = ptr
+            words, value = m.new_id(), m.new_id()
+            out.extend([x, [5 << 16 | 80, vec, words, a[6], b[6]], [4 << 16 | OP_BITCAST, u64, value, words],
+                        [a[0], u64, a[2], *a[3:6], value]])
+        elif op not in (237, 239) or x[3] not in pairs: out.append(x)
+    out[:0] = [[2 << 16 | OP_CAPABILITY, c] for c in (11, 12, 5016) if c not in m.caps]
+    ext = 'SPV_EXT_shader_image_int64'
+    if ext not in m.exts:
+        words = lit_string(ext)
+        out.insert(next(i for i, x in enumerate(out) if x[0] & 0xffff != OP_CAPABILITY), [(1 + len(words)) << 16 | OP_EXTENSION, *words])
+    m.ins = out
+    m.index()
+    return len(pairs)
+
+
 def strip_unused_caps(m):
     """Capabilities the translator declares in every module whatever it uses (its host answers say the device has them), dropped where nothing needs them, so a module asks the device
     only for what it uses: Float64 without a 64-bit float type (the phone has no shaderFloat64; a shader that used doubles was already lowered, Program.cs softfloat64), fragment shader
@@ -737,6 +889,50 @@ def formatless_storage_caps(m):
     for c in sorted(need): m.ins.insert(at, [2 << 16 | OP_CAPABILITY, c])
     m.index()
     return sorted(CAPS[c] for c in need)
+
+
+def atomic_image_formats(m):
+    """350: Vulkan takes an image atomic (OpImageTexelPointer) only on an image whose type names R32f / R32i / R32ui (R64i / R64ui), VUID-StandaloneSpirv-OpImageTexelPointer-04658;
+    the translator declares storage images without a format when no answer names one, and spirv-val refused the module (Resident Evil 4: 3 of 947 in its sample, compute passes
+    that count into an image). Each storage variable an atomic reaches through gets a type of its own with the 32- or 64-bit single-channel format of its sampled type, the
+    variable's other users following (access chains, loads); an image a shader both reads formatless and adds to is such an image in the game too. -> variables retyped"""
+    OP_TYPE_ARRAY_, OP_TYPE_RUNTIME_ARRAY_, OP_TYPE_POINTER_, OP_ACCESS_CHAIN_, OP_IN_BOUNDS_, OP_LOAD_ = 28, 29, 32, 65, 66, 61
+    chains = {}   # access-chain result -> its base
+    for x in m.ins:
+        if x[0] & 0xffff in (OP_ACCESS_CHAIN_, OP_IN_BOUNDS_): chains[x[2]] = x[3]
+    def root(i):
+        while i in chains: i = chains[i]
+        return i
+    targets = {root(x[3]) for x in m.ins if x[0] & 0xffff == OP_IMAGE_TEXEL_POINTER}
+    done = []
+    for vid in sorted(targets):
+        if vid not in m.vars: continue
+        ptr, sc = m.vars[vid]
+        chain, t = [], m.pointee(ptr)[1]
+        while m.op(t) in (OP_TYPE_ARRAY_, OP_TYPE_RUNTIME_ARRAY_): chain.append(m.types[t]); t = m.types[t][2]
+        img = m.types.get(t)
+        if not img or img[0] & 0xffff != OP_TYPE_IMAGE or img[7] != 2 or img[8] != 0: continue
+        it = m.int_type(img[2]); wide = bool(it and it[0] == 64)
+        fmt = (41 if it[1] else 40) if wide and it else (24 if it[1] else 33) if it else 3   # R64i / R64ui / R32i / R32ui / R32f
+        nimg = m.add_type(OP_TYPE_IMAGE, *img[2:8], fmt, *img[9:])
+        swap = {t: nimg}; inner = nimg
+        for a in reversed(chain):
+            n2 = m.add_type(a[0] & 0xffff, inner, *a[3:]); swap[a[1]] = n2; inner = n2
+        nptr = m.add_type(OP_TYPE_POINTER_, sc, inner)
+        ptrs = {}   # old pointer type -> new, for each level a chain may stop at
+        for old, new in swap.items():
+            for pid, px in list(m.types.items()):
+                if px[0] & 0xffff == OP_TYPE_POINTER_ and px[3] == old and px[2] == sc: ptrs[pid] = m.add_type(OP_TYPE_POINTER_, sc, new)
+        mine, var = {vid}, None
+        for x in m.ins:
+            op = x[0] & 0xffff
+            if op == OP_VARIABLE and len(x) >= 4 and x[2] == vid: x[1] = nptr; var = x
+            elif op in (OP_ACCESS_CHAIN_, OP_IN_BOUNDS_) and x[3] in mine: mine.add(x[2]); x[1] = ptrs.get(x[1], x[1])
+            elif op == OP_LOAD_ and x[3] in mine: x[1] = swap.get(x[1], x[1])
+        m.ins.remove(var); m._insert_decl(var)   # after its new types: a global may not name a type declared later
+        done.append(m.names.get(vid, str(vid)))
+    if done: m.index()
+    return done
 
 
 def maybe_ids(x):
@@ -866,11 +1062,17 @@ def retype_outputs(m, locs):
 DEC_PER_PRIMITIVE, CAP_MESH_SHADING = 5271, 5283   # PerPrimitiveEXT, MeshShadingEXT (SPV_EXT_mesh_shader)
 
 
+PRIMITIVE_ID = -1   # in per_primitive_inputs' locations: the built-in gl_PrimitiveID, which the mesh program writes
+
+
 def per_primitive_inputs(m, locs):
     """The inputs of a pixel shader that a mesh program writes per primitive (shader_split.py mesh_facts: the flat inputs of the mesh's pixel shader): Vulkan matches a
     PerPrimitiveEXT mesh output only with an input decorated the same, so each such input gets PerPrimitiveEXT, and the module the capability and extension. Done only for a
     shader drawn with mesh programs alone (vk_android_build.py MESH_PRIM): it is not valid in a vertex pipeline any more. → the locations decorated"""
-    ins = m.io(SC_INPUT)
+    ins = dict(m.io(SC_INPUT))
+    if PRIMITIVE_ID in locs:
+        ids = {x[1] for x in m.ins if x[0] & 0xffff == OP_DECORATE and x[2:4] == [DEC_BUILTIN, 7]}   # BuiltIn PrimitiveId
+        ins.update((PRIMITIVE_ID, (x[2],)) for x in m.ins if x[0] & 0xffff == OP_VARIABLE and x[3] == SC_INPUT and x[2] in ids)
     done = sorted(l for l in locs if l in ins)
     if not done: return []
     at = next(k for k, y in enumerate(m.ins) if y[0] & 0xffff == OP_DECORATE)

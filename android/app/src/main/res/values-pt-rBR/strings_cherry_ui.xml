@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cherry_setup_welcome">Boas-vindas</string>
+    <string name="cherry_setup_welcome_note">Seus próprios jogos de Switch, preparados para este aparelho. Cinco passos curtos: seus jogos de Switch 2, depois acesso a arquivos, chaves, firmware e jogos de Switch 1. Qualquer um pode ficar para depois.</string>
+    <string name="cherry_setup_switch2_title">Adicione seus jogos de Switch 2</string>
+    <string name="cherry_setup_switch2_note">Uma pasta de dump (base/, updates/) ou um arquivo .nup do seu próprio jogo de Switch 2. Não precisa de chaves.</string>
+    <string name="cherry_setup_access_title">Permita o acesso a arquivos</string>
+    <string name="cherry_setup_access_note">O app lê seus jogos e seu firmware onde você os guarda, neste aparelho ou num cartão SD. O Android pergunta isso uma vez.</string>
+    <string name="cherry_setup_keys_title">Adicione suas chaves</string>
+    <string name="cherry_setup_keys_note">O prod.keys do seu próprio console. O app abre arquivos NSP e XCI com ele; as chaves nunca saem deste aparelho.</string>
+    <string name="cherry_setup_firmware_title">Adicione seu firmware</string>
+    <string name="cherry_setup_firmware_note">Os jogos tiram dele as fontes, e os Miis as suas partes. Use a mesma versão das suas chaves.</string>
+    <string name="cherry_setup_games_title">Onde estão seus jogos?</string>
+    <string name="cherry_setup_games_note">Toda pasta com arquivos NSP, NSZ, XCI, XCZ, .nup ou pastas de dump. Adicione cada lugar onde você guarda jogos.</string>
+    <string name="cherry_settings_search">Buscar nas configurações</string>
+    <string name="cherry_settings_sections">Seções das configurações</string>
+    <string name="cherry_quick_button_unset">Não definido: segure Home (no AYN Thor: Voltar) para abrir o menu rápido</string>
+    <string name="cherry_quick_button_set">"Abre o menu rápido durante o jogo: "</string>
+    <string name="cherry_quick_button_change">Trocar o botão</string>
+    <string name="cherry_quick_button_remove">Remover</string>
+    <string name="ui_missing_save_folder">A pasta de saves %1$s sumiu. Use o save do app ou escolha a pasta de novo.</string>
+</resources>

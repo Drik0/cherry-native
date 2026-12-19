@@ -67,7 +67,7 @@ static void *cr_sampler(void *unused) {
     int announced = 0;
     (void)unused; pthread_setname_np(pthread_self(), "vk-crash-trace");
     for (;;) {
-        for (unsigned k = 0; k < NSLOT; k++) {
+        for (unsigned k = 0; k < VKA_NSLOT; k++) {
             pthread_mutex_lock(&cr_slots[k].reader);
             VkResult r = cr_sample(k);
             pthread_mutex_unlock(&cr_slots[k].reader);
@@ -94,13 +94,13 @@ static void crash_begin(unsigned k) {
         VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &f12};
         vk.vkGetPhysicalDeviceFeatures2(V.pd, &f2);
         cr_reset = (PFN_vkResetQueryPool)vk.vkGetDeviceProcAddr(V.dev, "vkResetQueryPool");
-        VkQueryPoolCreateInfo ci = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = NSLOT * CR_N};
+        VkQueryPoolCreateInfo ci = {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, .queryType = VK_QUERY_TYPE_TIMESTAMP, .queryCount = VKA_NSLOT * CR_N};
         if (g_ts_ok != 1 || !f12.hostQueryReset || !cr_reset) { VRED("GPU crash trace unavailable: timestamps and host query reset required"); return; }
-        cr_slots = calloc(NSLOT, sizeof *cr_slots);
+        cr_slots = calloc(VKA_NSLOT, sizeof *cr_slots);
         if (!cr_slots) { VRED("GPU crash trace unavailable: host allocation failed"); return; }
         VkResult r = qf.create(V.dev, &ci, NULL, &cr_pool);
         if (r) { free(cr_slots); cr_slots = NULL; VRED("GPU crash trace unavailable: query pool creation returned %d", r); if (r == VK_ERROR_DEVICE_LOST) vka_device_lost("crash trace query pool creation"); return; }
-        for (int i = 0; i < NSLOT; i++) pthread_mutex_init(&cr_slots[i].reader, NULL);
+        for (int i = 0; i < VKA_NSLOT; i++) pthread_mutex_init(&cr_slots[i].reader, NULL);
         pthread_t th;
         if (pthread_create(&th, NULL, cr_sampler, NULL)) { VRED("GPU crash trace unavailable: sampler thread creation failed"); return; }
         pthread_detach(th);
@@ -126,7 +126,7 @@ static void cr_write(const void *data) {
     if (!vka_hung()) qf.write(a.cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, cr_pool, a.query);
 }
 void vka_crash_mark(const char *kind, uint64_t pass, uint32_t draws, uint64_t shader, uint64_t pixel) {
-    unsigned k = (g_slot_i - 1) % NSLOT;
+    unsigned k = g_slot_k;
     cr_slot *s = &cr_slots[k];
     pthread_mutex_lock(&cr_mu);
     if (!cr_record || cr_stop || s->n == CR_N) { cr_dropped++; pthread_mutex_unlock(&cr_mu); return; }
@@ -142,7 +142,7 @@ void vka_crash_mark(const char *kind, uint64_t pass, uint32_t draws, uint64_t sh
 void vka_crash_submit(VkCommandBuffer cb, VkResult result, int entering) {
     pthread_mutex_lock(&cr_mu);
     if (!entering && result == VK_ERROR_DEVICE_LOST) cr_stop = 1;
-    for (unsigned k = 0; k < NSLOT; k++) {
+    for (unsigned k = 0; k < VKA_NSLOT; k++) {
         cr_slot *s = &cr_slots[k];
         if (!s->live) continue;
         for (unsigned i = s->done; i < s->n; i++) {
@@ -168,7 +168,7 @@ static void crash_report(void) {
     cr_stop = 1;
     cr_mark confirmed = cr_last;
     uint64_t dropped = cr_dropped;
-    for (unsigned k = 0; k < NSLOT; k++)
+    for (unsigned k = 0; k < VKA_NSLOT; k++)
         for (unsigned i = 0; i < cr_slots[k].n; i++) {
             cr_mark m = cr_slots[k].m[i];
             if (m.id <= confirmed.id) continue;

@@ -73,6 +73,32 @@ class Build(unittest.TestCase):
                 os.environ.pop(k, None)
                 if v is not None: os.environ[k] = v
 
+    # the old PC_DECODE / PC_REFUSE table, now each game's own dm/games/<id>/pc_build.tsv
+    PC_FILES = {'01007E301AA90000': 'oodle', '010051C0134F8000': 'oodle', '0100A3D008C5C000': 'oodle', '01008F6008C5E000': 'oodle', '01001F5010DFA000': 'oodle',
+                '0100F43008C44000': 'oodle', '01009720213B0000': 'oodle', '0100AD80208A8000': 'oodle', '0100606026F12000': 'oodle',
+                '0100F7E00C70E000': 'oodle', '010069C01AB82000': 'oodle', '01005270232F2000': 'oodle', '01003E601E324000': 'unreal',
+                '0100A7C01B792000': 'oodle', '0100739018020000': 'unreal', '0100F4300BF2C000': 'refuse',
+                '0100B1A00D8CE000': 'oodle'}
+
+    def test_pc_build_files(self):
+        """Every pc_build.tsv has a valid decode row, and the files are exactly the games the PC builder handled before the move"""
+        found = {f.parent.name: pb.pc_build(f.parent.name)[0] for f in (REPO / 'dm/games').glob('*/pc_build.tsv')}
+        self.assertEqual(found, self.PC_FILES)
+        self.assertTrue(pb.pc_build('0100F4300BF2C000')[1])   # refuse carries its reason
+
+    def test_pc_build_bad_row_stops(self):
+        real = pb.REPO
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                pb.REPO = Path(d); g = Path(d, 'dm', 'games', '0100000000000007'); g.mkdir(parents=True)
+                (g / 'pc_build.tsv').write_text('# x\ndecode\toodel\ttypo\n')
+                with self.assertRaises(SystemExit) as c: pb.pc_build('0100000000000007')
+                self.assertIn('decode row must be', str(c.exception))
+                (g / 'pc_build.tsv').write_text('# x\ndecode\trefuse\n')
+                with self.assertRaises(SystemExit): pb.pc_build('0100000000000007')
+        finally:
+            pb.REPO = real
+
     def test_refuse_real_profiles(self):
         """The two games the guide names, while this tree has their profiles"""
         for app, marker in (('010055D009F78000', '/glslc_capture/'), ('01005270232F2000', '/ue_shaders/')):

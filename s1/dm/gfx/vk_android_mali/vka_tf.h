@@ -23,6 +23,7 @@ uint32_t *vka_spv_xfb(const uint32_t *w, size_t nw, const vka_tf_layout *L, uint
 vka_shader *vka_tf_capture(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d, const p_draw *dw, const p_draw_idx *di);
 void vka_tf_begin(VkCommandBuffer cb);   // inside the pass, the capture pipeline bound
 void vka_tf_end(VkCommandBuffer cb);     // after the draw call
+int vka_tf_pending(void);                // MB-6 G5B: whether any transform feedback captures await flush
 void vka_tf_flush(VkCommandBuffer cb);   // vka_rp_end, outside the pass: what the pass's draws captured is copied into the game's buffers
 void vka_tf_state(const p_tf_state *s, VkCommandBuffer cb);   // vka_exec.c at OP_TF_STATE (the replayed one, not a look-ahead)
 void vka_tf_prep(uint64_t key, uint32_t **w, size_t *nb);     // vka_shader.c prep_words: a capture variant's words made to capture

@@ -74,6 +74,13 @@ static int qnth(const qjob *j, int n, int pct) {   // the tick by which pct % of
 }
 
 int main(void) {
+    CHECK(vkpg_import_slots(7, 6144, 2048, 3000, 65530, 0) == 7, "cool with room for seven");
+    CHECK(vkpg_import_slots(7, 6144, 2048, 3000, 65530, 1) == 1, "serial driver");
+    CHECK(vkpg_import_slots(7, 2560, 2048, 3000, 65530, 0) == 2, "only one extra worker fits");
+    CHECK(vkpg_import_slots(7, 6144, 2048, 30000, 65530, 0) < 7, "map pressure");
+    CHECK(!vkpg_import_slots(7, 6144, 2048, 32765, 65530, 0) &&
+          !vkpg_import_slots(7, 2047, 2048, 0, 65530, 0) &&
+          !vkpg_import_slots(7, 6144, 2048, -1, 0, 0), "yield before exhausting memory or maps");
     // Speculative compiles hold from half the memory maps' limit (the frame's never: the caller does not ask); unknown counts hold nothing
     CHECK(vkpg_spec_ok(11645, 65530, 50) && vkpg_spec_ok(32764, 65530, 50), "speculative compiles start under half of the limit (a compile adds up to 28,000 maps: 43 %%)");
     CHECK(!vkpg_spec_ok(32765, 65530, 50) && !vkpg_spec_ok(57807, 65530, 50) && !vkpg_spec_ok(66276, 65530, 50) && !vkpg_spec_ok(11645, 65530, 10), "and not from half of it on (#338 ran prewarm on at 57,807 and 64,529)");
@@ -139,6 +146,9 @@ int main(void) {
     CHECK(vkpg_slots(2048 + 512, -1, 0, 4) == 2, "512 MiB more: two");
     CHECK(vkpg_slots(6430, -1, 0, 4) == 4, "a fresh start (6.4 GB): the cap");
     CHECK(vkpg_slots(6430, -1, 0, 2) == 2, "DM_VK_PSO_SLOTS=2");
+    CHECK(vkpg_saver_avail(0) == 0, "RAM saver, MemAvailable not known: still not known");
+    CHECK(vkpg_slots(vkpg_saver_avail(3072), -1, 0, 8) == 1 && vkpg_slots(vkpg_saver_avail(4095), -1, 0, 8) == 1, "RAM saver's hold: one up to 4 GB");
+    CHECK(vkpg_slots(vkpg_saver_avail(4096), -1, 0, 8) == 2 && vkpg_slots(vkpg_saver_avail(7400), -1, 0, 8) == 5, "RAM saver's hold: one more for each GB over 3");
     CHECK(vkpg_slots(6430, -1, 0, 0) == 1 && vkpg_slots(6430, -1, 0, -3) == 1, "a cap under 1: one");
     CHECK(vkpg_slots(64000, -1, 0, 99) == VKPG_CAP_MAX, "the cap's own limit");
     CHECK(vkpg_slots(6430, 10616, 65530, 4) == 4, "16 %% of the maps: room for the cap (got %d)", vkpg_slots(6430, 10616, 65530, 4));

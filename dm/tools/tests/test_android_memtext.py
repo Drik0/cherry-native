@@ -43,9 +43,9 @@ class MemText(unittest.TestCase):
     def test_overlay_lines(self):
         self.assertEqual(self.java('app', 4508876 * 1024), 'App 4.3 GiB')
         self.assertEqual(self.java('app', -1), 'App ? GiB')
-        self.assertEqual(self.java('system', int(14.7 * GIB), int(4.9 * GIB)), 'RAM 9.8/14.7 GiB')
-        self.assertEqual(self.java('system', 0, 0), 'RAM ?')
-        self.assertEqual(self.java('system', 2 * GIB, 3 * GIB), 'RAM 0.0/2.0 GiB')   # availMem above totalMem never reads negative
+        self.assertEqual(self.java('system', int(14.7 * GIB), int(4.9 * GIB)), 'sRam 9.8/14.7 GiB')
+        self.assertEqual(self.java('system', 0, 0), 'sRam ?')
+        self.assertEqual(self.java('system', 2 * GIB, 3 * GIB), 'sRam 0.0/2.0 GiB')   # availMem above totalMem never reads negative
 
 
 if __name__ == '__main__':

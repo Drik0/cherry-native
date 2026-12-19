@@ -1,5 +1,6 @@
 """Unlisted AArch64 dumps use the same survey, pack and split publication from folders and NUP descriptors."""
 import hashlib
+from importlib.util import find_spec
 import os
 import signal
 from pathlib import Path
@@ -17,7 +18,7 @@ import game
 import pack_android
 import pack_dump
 import split_android
-from dm.tools.tests.test_nup import npdm, write_nup
+from dm.tools.tests.test_nup import EDITION, SWITCH, VER, npdm, two_bases, write_nup
 
 TITLE = 0x0400ACED00001000
 
@@ -129,6 +130,23 @@ class Discovery(unittest.TestCase):
         (self.exe / 'unexpected').write_bytes(module('unexpected'))
         with self.assertRaisesRegex(ValueError, 'unsupported ExeFS module'): self.discover()
         self.assertFalse(self.profiles.exists())
+
+    def test_fd_paired_program(self):
+        if not find_spec('capstone') or not find_spec('lz4'):
+            self.skipTest('android-pack dependency group required')
+        nup = two_bases(self.root / 'pair', reverse=True, record=SWITCH, make_module=lambda tag: module(tag.decode(), ('nvnBootstrapLoader',)))
+        stand = self.root / 'picked' / 'game.nup'; stand.parent.mkdir()
+        out, log = self.root / 'pack', self.root / 'pack.log'
+        with nup.open('rb') as backing, mock.patch.dict(os.environ, {'DM_NUP_FD': f'{backing.fileno()}:{stand}'}):
+            for mode in ('--code-only', '--keep-code'):
+                args = [stand, '--out', out, mode, '--in-process', '--no-shaders', '--program', '1', '--version', '0']
+                rc = pack_android.run_in_process(REPO / 'scripts/pack_android.py', args, {'DM_GAME': f'{EDITION:016X}'}, log)
+                self.assertEqual(rc, 0, log.read_text()[-1500:])
+        rows = (out / 'pack.tsv').read_text().splitlines()
+        for row in (f'application\t{SWITCH:016X}', 'program\t1', f'title_id\t{EDITION:016X}',
+                    f'romfs_program\t0\tgame.nup:update/{VER}/romfs', 'romfs_program\t1\tgame.nup:program/1/romfs',
+                    f'aoc\t1\tgame.nup:addon/{SWITCH + 0x1001:016x}/romfs'):
+            self.assertIn(row, rows)
 
     def test_folder_and_fd_two_phase_pack(self):
         try: import capstone, lz4.block

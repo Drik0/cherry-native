@@ -749,6 +749,57 @@ static void t_joy_styles(void) {
     dm_input_set(0, 0, 0, 0, 0); dm_pad_set(0, 0, 0, 0, 0); dm_pad_set_player(1, 0, 0, 0, 0, 0); dm_pad_players(1);
 }
 
+// A game can cache paired vibration handles for every player before any styles or outputs are connected.
+static void t_cached_pair(void) {
+    uint32_t dock[2] = {0}, hand[2] = {0}, spare[2] = {0}, active[2] = {0}, info[2], id = 0;
+    dm_vibration v[] = {{0.25, 160, 0, 320}, {0.75, 160, 0, 320}};
+    g_mode = 1; ids((uint32_t[]){0, 1, NPAD_HANDHELD}, 3); dm_pad_players(1);
+    dm_haptics_init(vibration_sink, 1);
+    atomic_store(&g_styles_set, 0);
+    CHECK(h_hid_VibHandles(dock, 2, &id, STYLE_JOYDUAL) == 2 && dock[0] == 5 && dock[1] == 0x10005, "cache paired handles before controller setup");
+    CHECK(h_hid_VibHandles(hand, 2, &(uint32_t){NPAD_HANDHELD}, STYLE_JOYDUAL) == 2 && hand[0] == 0x2005 && hand[1] == 0x12005, "cache a pair for handheld mode");
+    CHECK(h_hid_VibHandles(spare, 2, &(uint32_t){1}, STYLE_JOYDUAL) == 2 && !h_hid_VibMounted(spare), "an empty slot has handles but no mounted motor");
+    h_hid_VibInfo(info, &hand[1]);
+    CHECK(info[0] == 1 && info[1] == 2 && !h_hid_VibMounted(hand), "a cached right motor keeps its position before mounting");
+    CHECK(!h_hid_VibHandles(active, 2, &(uint32_t){256}, STYLE_JOYDUAL), "an invalid slot cannot alias player one");
+    h_hid_SetStyles(STYLE_FULLKEY | STYLE_HANDHELD | STYLE_JOYDUAL);
+    CHECK(h_hid_VibMounted(&(uint32_t){5}) && h_hid_VibMountedOunce(&(uint32_t){0x10005}), "a whole pad accepts both paired channels");
+    CHECK(h_hid_VibHandles(active, 2, &id, STYLE_JOYDUAL) == 2 && !memcmp(dock, active, sizeof dock), "a connected full pad returns the same pair");
+    CHECK(h_hid_VibHandles(active, 1, &id, STYLE_FULLKEY | STYLE_JOYDUAL) == 1 && active[0] == 3, "a style mask still chooses the active style");
+    dm_haptics_route(0, 1); dm_haptics_route(1, 1);
+    vibration_calls = 0;
+    h_hid_SendVibs(dock, v, 2);
+    CHECK(vibration_calls == 1 && vibration[0].motor[0].amplitude_low == 0.25f && vibration[0].motor[1].amplitude_low == 0.75f, "a cached pair drives both docked motors");
+    dm_vibration mixed[] = {v[1], {0, 160, 0, 320}};
+    h_hid_SendVibs((uint32_t[]){3, 5}, mixed, 2);
+    CHECK(vibration[0].motor[0].amplitude_low == 0.75f, "an idle paired alias cannot erase an active full-key value");
+    mixed[0] = v[0];
+    h_hid_SendVibs((uint32_t[]){5, 3}, mixed, 2);
+    CHECK(vibration[0].motor[0].amplitude_low == 0.25f, "an idle full-key alias cannot erase an active pair");
+    h_hid_SendVibs((uint32_t[]){5, 5}, mixed, 2);
+    CHECK(vibration[0].motor[0].amplitude_low == 0, "a stop for the same handle still wins");
+    g_mode = 0; dm_hid_opmode_changed();
+    CHECK(vibration[0].motor[1].amplitude_low == 0, "the old controller stops when switching to handheld");
+    vibration_calls = 0;
+    h_hid_SendVibs(dock, v, 2);
+    h_hid_SendVibs(spare, v, 2);
+    CHECK(!vibration_calls && !h_hid_VibMounted(dock), "a stale docked pair and empty player slot stay silent");
+    h_hid_SendVibs(hand, v, 2);
+    CHECK(vibration_calls == 1 && vibration[0].motor[0].amplitude_low == 0.25f && vibration[0].motor[1].amplitude_low == 0.75f, "the handheld pair reaches both motors");
+    dm_pad_players(3);
+    h_hid_SendVibs(spare, v, 2);
+    CHECK(vibration[1].motor[0].amplitude_low == 0.25f && vibration[1].motor[1].amplitude_low == 0.75f, "player two connects and uses the original pair");
+    g_mode = 1; dm_hid_opmode_changed();
+    CHECK(!vibration[0].motor[0].amplitude_low && vibration[1].motor[1].amplitude_low == 0.75f, "docking stops only player one");
+    h_hid_SetStyles(STYLE_JOYRIGHT);
+    CHECK(!h_hid_VibMounted(dock) && !h_hid_VibMounted(&dock[1]), "a single Joy-Con does not expose a pair");
+    h_hid_SetStyles(STYLE_FULLKEY);
+    dm_haptics_init(vibration_sink, 0); dm_haptics_route(0, 1);
+    vibration_calls = 0;
+    h_hid_SendVibs(dock, v, 2);
+    CHECK(!vibration_calls && !h_hid_VibPermit() && !h_hid_VibHandles(spare, 2, &id, STYLE_JOYDUAL), "a cached pair cannot bypass the rumble setting");
+}
+
 int main(void) {
     CHECK(setenv("DM_RUMBLE_LOG", "1", 1) == 0, "enable rumble diagnostics");
     t_slots();
@@ -764,6 +815,7 @@ int main(void) {
     t_join();
     t_assign();
     t_joy_styles();
+    t_cached_pair();
     printf("hid players: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

@@ -85,6 +85,16 @@ file(GLOB HOST_ANDROID_C CONFIGURE_DEPENDS ${HOST}/android/*.c)
 list(APPEND HOST_C ${HOST_ANDROID_C})
 # dm/gfx without Metal: the NVN front (hle_nvn.c and its C helpers), nn::vi, nvdrv, the CPU texture code; android_stub.c answers for nvn_mtl.m, hle_vk.m, hle_gl.m and the other .m files
 file(GLOB GFX_C CONFIGURE_DEPENDS ${GFX}/*.c ${GFX}/nvn/*.c ${GFX}/tex/*.c ${GFX}/vk_android/*.c)   # vk_android: the NVN → Vulkan replay
+# FSR 4.1.2 Lite (dm/gfx/vk_android/fsr4npu, GPL-3.0-or-later): the Upscaler's FSR 4.1 Lite mode on the phone's NPU (vka_ndsr_fsr4.inc)
+if(NX_FSR4_LITE)
+  file(GLOB FSR4_C CONFIGURE_DEPENDS ${GFX}/vk_android/fsr4npu/*.c)
+  list(APPEND GFX_C ${FSR4_C})
+  if(NX_NPU_SUPPORT)
+    list(REMOVE_ITEM GFX_C ${GFX}/vk_android/fsr4npu/fsr4_qnn.c ${GFX}/vk_android/vka_fsr4_qnn.c)
+    list(APPEND GFX_C ${CMAKE_CURRENT_LIST_DIR}/../npu/client.c)
+    set_source_files_properties(${CMAKE_CURRENT_LIST_DIR}/../npu/client.c PROPERTIES INCLUDE_DIRECTORIES "${GFX}/vk_android")
+  endif()
+endif()
 # Lossless Scaling frame generation (dm/gfx/vk_android/lsfg, ported from Eden): GPL-3.0-or-later, so a libnxhost.so built with it (the default) is GPL-3.0-or-later as a whole
 # (android/README.md, android/NOTICE.md). -DNX_LSFG=OFF (Gradle -PnxLsfg=false) leaves it out: the rest of nxnative is MIT, and vka_framegen.c then reports "not in this build"
 option(NX_LSFG "Lossless Scaling frame generation (GPL-3.0-or-later)" ON)
@@ -92,6 +102,13 @@ option(NX_VK_MALI "Cherry Mali flavor: pool shadow buffers for drivers without p
 if(NX_LSFG)
   file(GLOB LSFG_C CONFIGURE_DEPENDS ${GFX}/vk_android/lsfg/*.c)
   list(APPEND GFX_C ${LSFG_C})
+  if(NX_HEXAGON_HOST)
+    file(GLOB HEXAGON_C CONFIGURE_DEPENDS "${NX_HEXAGON_HOST}/lsfg_npu_*.c")
+    add_library(nxhexagon STATIC ${HEXAGON_C})
+    target_include_directories(nxhexagon PUBLIC "${NX_HEXAGON_HOST}")
+    target_compile_options(nxhexagon PRIVATE -O2 -ffp-contract=off -fvisibility=hidden)
+    target_compile_definitions(nxhexagon PRIVATE _GNU_SOURCE)
+  endif()
 endif()
 
 # libvpx (VP8 / VP9 movies), as the Makefile builds it: its arm64 configuration is plain NEON C
@@ -103,6 +120,8 @@ target_compile_options(vpx PRIVATE -O2 -w)
 # zstd's decompressor (one file, dm/third_party/zstd): the Vulkan replay's shader library stores its SPIR-V modules as zstd frames (vka_shlib.c)
 add_library(zstddec STATIC ${TP}/zstd/zstddeclib.c)
 target_compile_options(zstddec PRIVATE -O2 -w -fvisibility=hidden)
+
+# PEANUTS (350): Asterwake 1.3's NX archive format (nxformat reader, the Rust conversion worker, nxconvert_jni) is left out: it needs cargo and a download at build time; hle_fs.c builds without DM_NXFORMAT
 
 # dav1d (AV1 movies, dm/third_party/dav1d): C sources and per-bit-depth wrappers
 file(GLOB DAV1D_C CONFIGURE_DEPENDS ${TP}/dav1d/src/*.c ${TP}/dav1d/config/tmpl/*.c)
@@ -168,7 +187,17 @@ function(nxhost_add tgt game)
     add_dependencies(${tgt} ${tgt}_seed)
   endif()
   target_include_directories(${tgt} PRIVATE ${GEN}/${game} ${GFX}/nvn/include ${TP}/vulkan-headers/include ${TP}/libvpx ${TP}/libvpx/config ${TP}/dav1d/include ${TP}/stb_vorbis ${HOST} ${NX_COOP_VENDOR_DIR})
+  if(TARGET nxhexagon)
+    target_link_libraries(${tgt} PRIVATE nxhexagon)
+    target_compile_definitions(${tgt} PRIVATE NX_HEXAGON)
+  endif()
   # DM_NUP_ZSTD: compressed files of a NUP container are decompressed with zstddec (dm/host/nup_image.h)
+  if(NX_FSR4_LITE)
+    target_compile_definitions(${tgt} PRIVATE NX_FSR4_LITE)
+  endif()
+  if(NX_MLFG)
+    target_compile_definitions(${tgt} PRIVATE NX_FSR4_NPU=1)
+  endif()
   target_compile_definitions(${tgt} PRIVATE _GNU_SOURCE DM_NUP_ZSTD NX_COOP_VENDOR=${NX_COOP_VENDOR} $<$<BOOL:${NX_LSFG}>:NX_LSFG> $<$<BOOL:${NX_VK_MALI}>:NX_VK_MALI>)
   # As the Mac host (-O1 -g -Wall -Wno-unused-function). Hidden visibility: the assembly reaches C symbols with adrp, which a shared library allows only for symbols it binds itself
   # -Wno-format: the host prints uint64_t with %ll* (unsigned long long on Darwin, unsigned long on Linux: the same 64 bits)

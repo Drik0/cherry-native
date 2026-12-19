@@ -48,8 +48,18 @@ typedef struct lsfg_chain lsfg_chain;
 // (storage, RGBA8)
 lsfg_chain *lsfg_chain_new(const lsfg_modules *mods, VkExtent2D ext, float flow_scale, size_t gens, int quality, VkImage outs[LSFG_MAX_GENERATIONS], VkImageView out_views[LSFG_MAX_GENERATIONS]);
 void lsfg_chain_free(lsfg_chain *c);   // the GPU must be done with it
+struct vka_img *lsfg_picture(VkExtent2D e, int i);
+#ifdef NX_HEXAGON
+struct vka_img *lsfg_chain_snapshot(lsfg_chain *c, uint64_t count);
+#endif
 VkImage lsfg_chain_input(lsfg_chain *c, uint64_t count);   // the image game frame count is copied into (GENERAL layout)
 VkImage lsfg_chain_probe(lsfg_chain *c, VkExtent2D *ext);   // a small R8 image of the flow input lsfg_chain_shared writes (GENERAL layout): the still-picture check (vka_framegen.c)
+void lsfg_chain_mips(lsfg_chain *c, VkCommandBuffer cb, uint64_t count);
+#ifdef NX_HEXAGON
+VkImage lsfg_chain_mip(lsfg_chain *c, int level, VkExtent2D *ext);
+VkImage lsfg_chain_motion(lsfg_chain *c, size_t g, int index, VkExtent2D *ext);
+void lsfg_chain_synthesize(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, size_t ng);
+#endif
 void lsfg_chain_shared(lsfg_chain *c, VkCommandBuffer cb, uint64_t count);                            // after the copy: mipmaps, alpha, beta of frame count
 // After lsfg_chain_shared: generations 0..ngen-1 (ngen up to the chain's gens) between frames count - 1 and count, into outs[0..ngen-1]; serial: Eden's order (one
 // generation after another, a barrier before each pass) instead of the wavefront (DM_LSFG_SCHED, vka_framegen.c)

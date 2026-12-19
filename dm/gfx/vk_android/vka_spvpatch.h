@@ -28,6 +28,11 @@ uint32_t *vka_spv_spec_freeze(const uint32_t *w, size_t nw, uint32_t spec_id, ui
 // The module's float storage images of unknown format at set 0 bindings base + n (n in umask / smask) as images of uint / int sampled type, each read and written texel
 // bit-cast, for integer textures bound to them (a formatted surface access moves register bits the texture's format reads): malloc'd (*out_nw words), NULL with the reason in err
 uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, uint32_t base, uint64_t umask, uint64_t smask, size_t *out_nw, char *err, size_t errn);
+// The module w with the samples of the rectangle textures at set 0 bindings base + n (n in mask) given normalized coordinates: coord.xy * scale / textureSize (vka_spvpatch.c)
+uint32_t *vka_spv_rect_norm(const uint32_t *w, size_t nw, uint32_t base, uint64_t mask, float scale, size_t *out_nw, char *err, size_t errn);
+// A pipeline's texture masks: a binding in umask alone is retyped uint, in smask alone int, in both a rectangle texture. The last bit in both: those are scaled images
+#define VKA_RECT_SCALED (1ull << 63)
+uint32_t *vka_spv_tex_variant(const uint32_t *w, size_t nw, uint32_t base, uint64_t umask, uint64_t smask, float scale, size_t *out_nw, char *err, size_t errn);
 // An instanced variant of a vertex or pixel shader: reads of the uniform block at `binding` moved by a per-instance offset (a uint vertex input at `loc`, passed flat to
 // the pixel shader), malloc'd (*out_nw words), NULL with the reason in err (vka_spvpatch.c)
 uint32_t *vka_spv_instance(const uint32_t *w, size_t nw, uint32_t binding, uint32_t loc, size_t *out_nw, char *err, size_t errn);
@@ -40,6 +45,19 @@ uint32_t *vka_spv_gs_fill(const uint32_t *w, size_t nw, size_t *out_nw, char *er
 // A pixel shader's float colour outputs written as 0 where the value is NaN or infinite (the profile's fs_nan_zero; vka_spvpatch.c). A malloc'd copy (*out_nw words, *sites
 // the stores rewritten); NULL with err empty: no such store; NULL with the reason in err: an output used in a way this does not rewrite
 uint32_t *vka_spv_fout_finite(const uint32_t *w, size_t nw, size_t *out_nw, int *sites, char *err, size_t errn);
+// AND each dynamic 32-bit row index of a chain into a Uniform Block struct's power-of-two array member with the array's length - 1 (Qualcomm's compiler misreads such rows
+// otherwise). A malloc'd copy (*out_nw words), or NULL with err empty when no chain needs it; NULL with a reason in err when the module is malformed. Idempotent
+uint32_t *vka_spv_ubo_row_mask(const uint32_t *w, size_t nw, size_t *out_nw, char *err, size_t errn);
+// A pixel shader's early discards ahead of implicit derivatives (an OpKill block of a selection whose other branch reaches them) made demotions to a helper invocation, which
+// stays in its quad for the survivors' derivatives as Maxwell's discarded lane does (vka_spvpatch.c vka_spv_kill_demote): a malloc'd copy (*out_nw words, *changed the sites
+// rewritten); NULL with err empty when there is nothing to do, NULL with the reason in err when the module cannot be read. Idempotent
+uint32_t *vka_spv_kill_demote(const uint32_t *w, size_t nw, size_t *out_nw, int *changed, char *err, size_t errn);
+// 350: per-vertex inputs (PerVertexKHR) and barycentric weights (BaryCoordKHR) made the interpolated input and (1/3, 1/3, 1/3), for a device without fragment shader barycentrics
+// (vka_spvpatch.c vka_spv_bary_flatten): a malloc'd copy (*out_nw words); NULL with err empty when the module has neither
+uint32_t *vka_spv_bary_flatten(const uint32_t *w, size_t nw, size_t *out_nw, char *err, size_t errn);
+// Pad a compute workgroup along Z to at least min_invocations, returning before the body for the added invocations. A malloc'd copy (*out_nw words), or NULL with
+// err empty when nothing changes or the module cannot safely take an early return; NULL with a reason in err on failure. Requires an existing LocalInvocationId input.
+uint32_t *vka_spv_cs_pad_wave(const uint32_t *w, size_t nw, uint32_t min_invocations, size_t *out_nw, char *err, size_t errn);
 // A pixel shader's colour outputs: the components each location's stores can write (bit c of comp[loc]), for the colour write mask: 0, or -1 when the module is not read
 int vka_spv_fout_comps(const uint32_t *w, size_t nw, uint8_t comp[8]);
 // Texture-use feedback for the texture pool (vka_spvpatch.c vka_spv_pool_fb): before each read of the pool (a one-index access chain into the sampled-image array at set
@@ -66,3 +84,7 @@ uint32_t *vka_spv_rawload(const uint32_t *w, size_t nw, int mode, size_t *out_nw
 // without shaderInt64. A malloc'd copy (*out_nw words, *sites the pointers made); NULL with err empty when the module declares no Int64, NULL with the reason in err
 // when it uses a 64-bit integer for anything else
 uint32_t *vka_spv_i64_ptr(const uint32_t *w, size_t nw, size_t *out_nw, int *sites, char *err, size_t errn);
+// A compute module's loops each made to leave at their merge once the invocation has taken limit back edges, and to report that to bit (slot & 31) of word report_word +
+// (slot >> 5) of the storage buffer at fb_set / fb_binding (DM_VK_LOOP_GUARD, vka_spvpatch.c vka_spv_loop_guard). A malloc'd copy (*out_nw words, *loops the loops); NULL with err
+// empty when the module is not compute or has no loop, NULL with the reason in err when it cannot be rewritten
+uint32_t *vka_spv_loop_guard(const uint32_t *w, size_t nw, uint32_t limit, uint32_t slot, uint32_t report_word, uint32_t fb_set, uint32_t fb_binding, size_t *out_nw, int *loops, char *err, size_t errn);

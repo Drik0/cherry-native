@@ -22,6 +22,11 @@ static inline int vkfl_has(const vkfl *l, uint32_t own, uint32_t v) {
     for (int k = 0; k < l->nx && k < VKFL_MAX; k++) if (l->x[k] == v) return 1;
     return 0;
 }
+// Lists v too, beside the learned formats (nothing when it is listed or the list is full)
+static inline void vkfl_include(vkfl *l, uint32_t own, uint32_t v) {
+    if (!v || vkfl_has(l, own, v)) return;
+    if (!l->alt) l->alt = v; else if (l->nx < VKFL_MAX) l->x[l->nx++] = v;
+}
 // The VkImageFormatListCreateInfo entries (own first, no 0 entry), at most 2 + VKFL_MAX in out; 0 = the image needs no list (views in its own format only)
 static inline int vkfl_entries(const vkfl *l, uint32_t own, uint32_t *out) {
     if (!l->alt && !l->nx) return 0;

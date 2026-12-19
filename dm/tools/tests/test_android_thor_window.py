@@ -15,7 +15,9 @@ class ThorWindow(unittest.TestCase):
     def test_busy_lower_worker_across_resume(self):
         src = ACTIVITY.with_name('ThorLowerScreen.java').read_text()
         fields = src[src.index('    private Handler worker;'):src.index('    private final Runnable sample')]
-        lifecycle = src[src.index('    @Override protected void onResume()'):src.index('    private void sampleStats()')]
+        period = src[src.index('    private static final int SAMPLE_MS'):src.index('    private GameActivity owner;')]
+        apps = src[src.index('    private void showApps()'):src.index('    private void showCover()')]
+        lifecycle = src[src.index('    @Override protected void onResume()'):src.index('    private void requestDeviceReadings()')]
         lifecycle = lifecycle.replace('android.os.Process.THREAD_PRIORITY_BACKGROUND', '0')
         code = '''
 import java.util.*;
@@ -37,25 +39,58 @@ class Handler {
     Handler(HandlerThread t) { thread = t; }
     HandlerThread getLooper() { return thread; }
     void post(Runnable r) { queue.add(r); }
+    long deadline;
+    void postAtTime(Runnable r, long at) { deadline = at; assert !queue.contains(r); queue.add(r); }
     void removeCallbacks(Runnable r) { queue.removeIf(task -> task == r); }
 }
 class Intent {}
-class Game { Intent getIntent() { return new Intent(); } }
-class R { static class string { static int lower_screen_waiting; } }
+class Game { boolean paused; boolean paused() { return paused; } Intent getIntent() { return new Intent(); } String readinessDriverName() { return "driver"; } }
+class Os { static String getenv(String name) { return "build"; } }
+class SystemClock {
+    static long now;
+    static long uptimeMillis() { return now; }
+    static long elapsedRealtime() { return now; }
+}
+class Native {
+    static boolean fresh;
+    static int polls;
+    static boolean fps(float[] rate) { polls++; return fresh; }
+}
+class ViewGroup {
+    static class LayoutParams { static int MATCH_PARENT; LayoutParams(int w, int h) {} }
+    void removeView(LowerApps a) {}
+}
+class LowerApps {
+    LowerApps(Activity a, Runnable close) {}
+    Object getParent() { return new ViewGroup(); }
+}
+class R { static class string { static int lower_screen_waiting = 1, lower_screen_stale = 2; } }
 class ThorLowerScreen extends Activity {
     static ThorLowerScreen lower;
     static Game game = new Game();
     Game owner = game;
     static final Handler ui = new Handler(null);
-    final Runnable sample = () -> {};
+    final Runnable sample = this::sampleStats;
+    final float[] rate = new float[7];
+    LowerApps apps;
+    void addContentView(LowerApps apps, ViewGroup.LayoutParams params) {}
     Object art = new Object();
-    boolean coverReady, devicePending, hadFrames;
-    long nextText;
+    boolean coverReady, devicePending, hadFrames, resetCpu;
+    long pausedAt, nextSample;
+    int reads;
     static class DeviceReadings {}
     DeviceReadings readings;
-    static class Text { void setText(Object s) {} }
-    Text rates, times;
+    static class Stats {
+        int updates, clears, status;
+        boolean needsDevice() { return true; }
+        void unavailable(int reason) { status = reason; clears++; }
+        void frames(long now, float[] rate, String name) { assert now == SystemClock.now; updates++; }
+    }
+    Stats stats;
+    void requestDeviceReadings() { reads++; resetCpu = false; }
     void loadCover(Handler session, Intent intent) {}
+    PERIOD
+    APPS
     FIELDS
     LIFECYCLE
     static void finishRead(int index) {
@@ -79,12 +114,57 @@ class ThorLowerScreen extends Activity {
         assert HandlerThread.started.size() == 2;
         lower.onResume();
         assert HandlerThread.started.size() == 3 && lower.active(lower.worker);
+        lower.onPause();
+        finishRead(2);
+
+        lower.art = null;
+        Stats stats = lower.stats = new Stats();
+        lower.onResume();
+        assert stats.status == R.string.lower_screen_waiting;
+        ui.queue.remove(0).run();
+        assert Native.polls == 1 && lower.reads == 0 && stats.clears == 1;
+        assert ui.deadline == 1000;
+        Native.fresh = true;
+        SystemClock.now = 1000;
+        ui.queue.remove(0).run();
+        assert Native.polls == 2 && stats.updates == 1 && lower.reads == 1;
+        assert ui.deadline == 2000;
+        lower.showApps();
+        assert ui.queue.isEmpty() && lower.resetCpu;
+        SystemClock.now = 1250;
+        lower.hideApps();
+        assert ui.queue.size() == 1 && ui.deadline == 2000;
+        lower.rate[6] = 1000; // The last window is still fresh, but it ended before the picker opened.
+        SystemClock.now = 2000;
+        ui.queue.remove(0).run();
+        assert stats.updates == 1 && lower.reads == 1;
+        Native.fresh = false;
+        lower.rate[6] = 0;
+        SystemClock.now = 3000;
+        ui.queue.remove(0).run();
+        assert stats.status == R.string.lower_screen_stale && stats.clears == 2 && lower.reads == 1;
+        SystemClock.now = 4000;
+        Native.fresh = true;
+        ui.queue.remove(0).run();
+        assert Native.polls == 5 && stats.updates == 2 && lower.reads == 2;
+        game.paused = true;
+        SystemClock.now = 5000;
+        ui.queue.remove(0).run();
+        assert lower.resetCpu && Native.polls == 5 && stats.updates == 2 && lower.reads == 2;
+        game.paused = false;
+        SystemClock.now = 6000;
+        ui.queue.remove(0).run();
+        assert !lower.resetCpu && Native.polls == 6 && stats.updates == 3 && lower.reads == 3;
+        lower.showApps();
+        lower.onPause();
+        assert lower.apps == null && ui.queue.isEmpty();
     }
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:
             file = Path(tmp) / 'ThorLowerScreen.java'
-            file.write_text(code.replace('FIELDS', fields).replace('LIFECYCLE', lifecycle))
+            file.write_text(code.replace('FIELDS', fields).replace('LIFECYCLE', lifecycle)
+                            .replace('PERIOD', period).replace('APPS', apps))
             subprocess.run(['javac', file], check=True)
             subprocess.run(['java', '-ea', '-cp', tmp, 'ThorLowerScreen'], check=True)
 
@@ -143,7 +223,7 @@ public class WindowTest {
     def test_present_tickets(self):
         src = PRESENT.read_text()
         state = src[src.index('static _Atomic uint64_t g_last_game_present;'):src.index('static int present_one(')]
-        accepted = src[src.index('    if (it->ticket && (pr == VK_SUCCESS'):].split('    vka_qhold_add', 1)[0]
+        accepted = src[src.index('    int accepted = pr == VK_SUCCESS'):].split('    vka_qhold_add', 1)[0]
         self.assertIn('gi.ticket = 0;', src[src.index('static int present_one('):])
         code = '''
 #include <assert.h>
@@ -158,17 +238,18 @@ static int answer, calls;
 static int submit(int q, const int *pi) { (void)q; (void)pi; calls++; return answer; }
 static struct { int (*vkQueuePresentKHR)(int, const int *); } vk = {submit};
 STATE
-static void present(uint64_t ticket, int r, int result) {
+static int present(uint64_t ticket, int r, int result) {
     struct { uint64_t ticket; } item = {ticket}, *it = &item;
     int pi = 0; answer = result;
     VkResult pr = r ? r : vk.vkQueuePresentKHR(V.q, &pi);
 ACCEPTED
+    return accepted;
 }
 int main(void) {
     present(1, 0, 0); assert(nxhost_game_present() == 1);
-    present(0, 0, 0); assert(nxhost_game_present() == 1);
-    present(2, -1, 0); present(3, 0, -1); assert(nxhost_game_present() == 1);
-    present(4, 0, VK_SUBOPTIMAL_KHR); assert(nxhost_game_present() == 4 && calls == 4);
+    assert(present(0, 0, 0)); assert(nxhost_game_present() == 1);
+    assert(!present(2, -1, 0) && !present(3, 0, -1)); assert(nxhost_game_present() == 1);
+    assert(present(4, 0, VK_SUBOPTIMAL_KHR)); assert(nxhost_game_present() == 4 && calls == 4);
     assert(present_order(0) && !present_order(1));   /* a frame already queued needs no wait */
 }
 '''
@@ -197,6 +278,77 @@ class KeyboardOverLowerScreen(unittest.TestCase):
         end = end[end.index('    private void endProcess()'):end.index('    private static final long END_COVER_MS')]
         self.assertLess(end.index('ThorLowerScreen.release(this)'), end.index('killProcess'))
         self.assertLess(end.index('ThorLowerScreen.coverGone()'), end.index('killProcess'))
+
+
+class KeysBackFromLowerScreen(unittest.TestCase):
+    """Issue 19: the lower screen in front with only the cover on it, which takes no key, ended in "isn't responding"."""
+
+    @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'JDK required')
+    def test_keys_return_to_the_game(self):
+        src = ACTIVITY.read_text()
+        fix = src[src.index('    private static final int KEYS_BACK_MS'):src.index('    @Override public void onWindowFocusChanged')]
+        lower = ACTIVITY.with_name('ThorLowerScreen.java').read_text()
+        back = lower[lower.index('    static void returnKeys('):]
+        back = back[:back.index('\n    }') + 6]
+        code = '''
+class Activity { void onTopResumedActivityChanged(boolean top) {} }
+class Handler {
+    Runnable due;
+    void removeCallbacks(Runnable r) { if (due == r) due = null; }
+    void postDelayed(Runnable r, long ms) { assert ms < 5000; due = r; }
+}
+class ThorLowerScreen {
+    static GameActivity game; static ThorLowerScreen lower; static int returned;
+    boolean resumed;
+    static void toFront(GameActivity a) { returned++; }
+    RETURN
+}
+class GameActivity extends Activity {
+    final Handler ui = new Handler();
+    boolean resumedNow = true;
+    FIX
+}
+public class KeysTest {
+    static int after(GameActivity a, boolean top) {   // how often the game came to the front for this change
+        int before = ThorLowerScreen.returned;
+        a.onTopResumedActivityChanged(top);
+        Runnable r = a.ui.due; a.ui.due = null;
+        if (r != null) r.run();
+        return ThorLowerScreen.returned - before;
+    }
+    public static void main(String[] args) {
+        GameActivity a = new GameActivity();
+        ThorLowerScreen.game = a;
+        assert after(a, false) == 0 : "no cover";
+        ThorLowerScreen.lower = new ThorLowerScreen();
+        assert after(a, false) == 0 : "an app open over the cover keeps its keys";
+        ThorLowerScreen.lower.resumed = true;
+        assert after(a, false) == 1 : "only the cover is there";
+        assert after(a, true) == 0 : "the game in front is left alone";
+        a.resumedNow = false;
+        assert after(a, false) == 0 : "a game in the background stays there";
+        a.resumedNow = true;
+        a.onTopResumedActivityChanged(false);
+        assert after(a, true) == 0 : "it came back by itself";
+    }
+}
+'''.replace('FIX', fix.replace('@Override public void', 'public void')).replace('RETURN', back)
+        with tempfile.TemporaryDirectory() as tmp:
+            java = Path(tmp) / 'KeysTest.java'
+            java.write_text(code)
+            subprocess.run(['javac', str(java)], check=True, cwd=tmp)
+            subprocess.run(['java', '-ea', '-cp', tmp, 'KeysTest'], check=True)
+
+
+class AppsOnLowerScreen(unittest.TestCase):
+    """Holding the cover lists the player's apps: the window must take touches (but never the focus), and Android must let the app see the others."""
+    def test_cover_can_be_held(self):
+        lower = ACTIVITY.with_name('ThorLowerScreen.java').read_text()
+        self.assertNotIn('FLAG_NOT_TOUCHABLE', lower)
+        pause = lower[lower.index('    @Override protected void onPause()'):]
+        self.assertIn('hideApps();', pause[:pause.index('\n    }')])
+        manifest = (REPO / 'android/app/src/main/AndroidManifest.xml').read_text()
+        self.assertIn('android.intent.category.LAUNCHER', manifest[manifest.index('<queries>'):manifest.index('</queries>')])
 
 
 class FrontendStartsOnTop(unittest.TestCase):

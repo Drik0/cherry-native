@@ -12,6 +12,10 @@ static inline int wbf_follows(int gpu_owned, int linear_wb, int wb_pending, uint
     // so the CPU's later writes to it are the texture's. Before that (queued, or its submission unfinished) the storage is older than the image; with no copy-back it never held it
     return linear_wb && !wb_pending && wb_fence && done >= wb_fence;
 }
+// The copy-back fence after a GPU write (vka_tex.c vka_img_written_lv_at): none. The write makes the storage older than the image again, whether or not a copy-back is
+// queued for it (DM_VK_TILED_WB=0 queues none for a one-GOB block-linear texture). Kept, the earlier copy-back's fence let wbf_follows take the stale storage as the image once
+// the switch was turned back on (off, GPU write, on). A copy-back queued for the write sets the fence again when it is recorded (vka_tex_writeback)
+static inline uint64_t wbf_fence_after_write(uint64_t wb_fence) { (void)wb_fence; return 0; }
 
 // Whether the prepare's scan visits a live image. A full scan (the dirty-page clock, the sparse page table or the video pools moved) visits every image. A scan that only runs
 // because a GPU-written linear texture waited for its copy-back at the last one (vka_img.wbf_waiting) visits just those: the CPU wrote nothing else, so walking the other

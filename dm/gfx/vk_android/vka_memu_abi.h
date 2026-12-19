@@ -40,6 +40,7 @@
 #define VKA_MEMU_R_VBASE 25       // out: arena word of the vertex region (a multiple of VW; of VSTRIDE for an interleaved draw)
 #define VKA_MEMU_R_PBASE 26       // out: arena word of the primitive region (an indexed draw's index buffer: firstIndex)
 #define VKA_MEMU_R_WANT 27        // out: mesh workgroups asked for, before the arena's room cut them
+#define VKA_MEMU_R_MESH_XA 28     // out: the mesh dispatch {x, y, z} again (words 28-30), at a 16-byte boundary of the record: an indirect dispatch whose arguments are not at one costs Turnip two waits for an idle GPU each (DM_VK_MEMU_ARG_ALIGN)
 
 #define VKA_MEMU_F_TASK 1         // a task program runs first (its mesh workgroups found by the distribution pass)
 #define VKA_MEMU_F_INDEXED 2      // indexed triangles: the vertex and index regions apart, the indices the arena's vertex numbers (VBASE / VW + workgroup x MAXV + v)

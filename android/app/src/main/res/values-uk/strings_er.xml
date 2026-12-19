@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ELDEN RING's own settings (EldenSettings) and the join screen's Docked button (CtrlScreen) -->
+<resources>
+    <string name="er_output">Вивід гри</string>
+    <string name="er_scene">3D-сцена</string>
+    <string name="er_scene_dynamic">Динамічна (як у грі)</string>
+    <string name="er_default">типово</string>
+    <string name="er_next_start">Нижча менше навантажує GPU. З наступного запуску.</string>
+    <string name="er_fps60">Такт рушія 60 к/с</string>
+    <string name="er_fps60_on">Гра працює з кроком 60 к/с. З наступного запуску.</string>
+    <string name="er_fps60_off">Гра зберігає власне обмеження 30 або 40 к/с.</string>
+    <string name="ctrl_dock">Перейти в режим Dock</string>
+    <string name="ctrl_dock_hint">Гра знову запитала контролери: деякі ігри в портативному режимі приймають лише одного гравця. Перейдіть у режим Dock і натисніть OK.</string>
+</resources>

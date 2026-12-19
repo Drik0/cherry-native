@@ -144,9 +144,23 @@ public final class FrontendLaunch extends Activity {
     }
 
     private void play(Game g) {
+        // PEANUTS begin: a shortcut or a frontend plays the build with mods too, as Home's Play does (MainActivity.launchGame). When that build is not ready, Home's
+        // Play takes over: never a start of the normal pack, which can write over the modded game's save
+        String pack = g.packDir;
+        boolean[] notBuilt = {false};
+        String modPack = dev.peanuts.settings.ModsSection.packToPlay(this, g.titleId, g.gameDir, g.packDir, () -> notBuilt[0] = true);
+        if (modPack != null && !modPack.equals(g.packDir)) {
+            File mp = new File(modPack);
+            boolean refuse;
+            try { refuse = PackCheck.blocking(this, Pack.read(mp), new File(g.gameDir)) != null || Pack.libraryProblem(mp, g.titleId) != null; } catch (IOException e) { refuse = true; }
+            if (!refuse) pack = modPack;
+            else notBuilt[0] = true;
+        }
+        if (notBuilt[0]) { home(new File(g.gameDir)); return; }
+        // PEANUTS end
         startActivity(new Intent(this, GameActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                .putExtra("title_id", g.titleId).putExtra("name", g.name).putExtra("game", g.gameDir).putExtra("pack", g.packDir).putExtra("frontend", true));
-        GameReturn.remember(this, g.titleId, g.name, g.gameDir, g.packDir);   // the app's icon goes back to this game while it runs
+                .putExtra("title_id", g.titleId).putExtra("name", g.name).putExtra("game", g.gameDir).putExtra("pack", pack).putExtra("frontend", true));   // PEANUTS: pack, not g.packDir
+        GameReturn.remember(this, g.titleId, g.name, g.gameDir, pack);   // the app's icon goes back to this game while it runs
         finish();
     }
 

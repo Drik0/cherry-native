@@ -303,6 +303,126 @@ class Damaged(Fixture):
                     with m.open(m.node(rel)) as f: f.read(4); f.read()
 
 
+SWITCH = 0x010019A01E2F2000
+EDITION = 0x040019A01E2F2001
+
+
+def two_bases(root, reverse=False, second=EDITION, record=None, make_module=module, data_only=False, original=SWITCH,
+              nested=False, compressed=False, missing=None):
+    """Use a second version as a second base, keeping the writer and ordinary fixtures single-base."""
+    src = root / 'source'
+    for sub, tid, tag in [('base', original, 'original'), ('updates/1', second, 'edition'), (f'updates/{VER}', original, 'patch')]:
+        d = src / sub
+        (d / 'romfs').mkdir(parents=True)
+        (d / 'romfs/which').write_text(tag)
+        if data_only and tag == 'patch': continue
+        (d / 'exefs').mkdir()
+        meta = bytearray(npdm(tid))
+        meta[0xc] = 1
+        (d / 'exefs/main.npdm').write_bytes(meta)
+        (d / 'exefs/main').write_bytes(make_module(tag.encode()))
+    (src / f'dlc/{original + 0x1001:016x}/0/romfs').mkdir(parents=True)
+    edition = src / 'updates/1'
+    if missing: (edition / missing).unlink()
+    if nested:
+        # Put the package root inside the writer's RomFS so it can hold program/1/{exefs,romfs}.
+        sub = edition / 'romfs/program/1'
+        (sub / 'romfs').mkdir(parents=True)
+        (edition / 'romfs/which').rename(sub / 'romfs/which')
+        (edition / 'exefs').rename(sub / 'exefs')
+    out = write_nup(src, root / 'Pair.nup', *([] if compressed else ['--raw']))
+    b = bytearray(out.read_bytes())
+    start = 0x80 + nup.TOC.size
+    mid, end = start + nup.PKG.size, start + 2 * nup.PKG.size
+    assert b[mid + 0x18] == nup.UPDATE and struct.unpack_from('<I', b, mid + 0x14)[0] == 1
+    struct.pack_into('<IB', b, mid + 0x14, 0, nup.BASE)
+    if nested:
+        n = nup.Nup(out)
+        sub = n.select('update/1').romfs
+        struct.pack_into('<III', b, mid + 8, sub, n.find('program/1/exefs', sub), nup.NONE)
+        struct.pack_into('<Q', b, mid, second)
+    if record is not None: struct.pack_into('<Q', b, mid, record)
+    if reverse: b[start:mid], b[mid:end] = b[mid:end], b[start:mid]
+    write_toc(out, b)
+    return out
+
+
+def write_toc(out, b):
+    b[0x18:0x38] = hashlib.sha256(b[0x80:0x80 + struct.unpack_from('<Q', b, 0x10)[0]]).digest()
+    out.write_bytes(b)
+
+
+class Editions(unittest.TestCase):
+    def test_package_labels_are_not_program_ids(self):
+        for label, reverse, nested in [(SWITCH, True, False), (0, False, False), (EDITION, True, True), (SWITCH, False, True)]:
+            with self.subTest(label=label, reverse=reverse, nested=nested), tempfile.TemporaryDirectory() as tmp:
+                f = two_bases(Path(tmp), reverse, record=label, nested=nested, compressed=nested and have_zstd())
+                self.assertEqual(pack_dump.scan(f)[0], SWITCH)
+                n = nup.open_nup(f)
+                self.assertEqual(n.select('program/1').title_id, EDITION)
+                self.assertEqual(n.read(n.node('base/romfs/which')), b'original')
+                self.assertEqual(n.read(n.node('program/1/romfs/which')), b'edition')
+
+    def test_incomplete_pair(self):
+        for missing in ['exefs/main', 'exefs/main.npdm']:
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as tmp:
+                f = two_bases(Path(tmp), record=SWITCH, missing=missing)
+                with self.assertRaisesRegex(nup.Error, 'exefs/main'):
+                    nup.Nup(f)
+
+    def test_pair_requires_matching_data_and_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            f = two_bases(Path(tmp), nested=True, record=SWITCH)
+            n = nup.Nup(f)
+            edition = 0x80 + n.o_pkg + nup.PKG.size
+            update = edition + nup.PKG.size
+            good = f.read_bytes()
+            for offset, value, error in [
+                    (edition + 8, struct.pack('<I', n.select('base').root), 'RomFS'),
+                    (update, struct.pack('<Q', EDITION), 'update'),
+                    (update + 0x18, bytes([nup.BASE]), '3 base packages'),
+                    (n.record(n.node('program/1/exefs/main.npdm'))[1] + 0x90, bytes(8), 'SHA-256')]:
+                with self.subTest(error=error):
+                    b = bytearray(good)
+                    b[offset:offset + len(value)] = value
+                    write_toc(f, b)
+                    with self.assertRaisesRegex(nup.Error, error): nup.Nup(f)
+
+    def test_choose_by_program_not_order(self):
+        for reverse in (True, False):
+            with self.subTest(reverse=reverse), tempfile.TemporaryDirectory() as tmp:
+                f = two_bases(Path(tmp).resolve(), reverse)
+                app, versions, dlc = pack_dump.scan(f)
+                self.assertEqual((app, list(versions), list(dlc)), (SWITCH, [VER], [SWITCH + 0x1001]))
+                n = nup.open_nup(f)
+                self.assertEqual(n.select('base').title_id, SWITCH)
+                self.assertEqual(n.default().version, VER)
+                self.assertEqual(n.read(n.node('base/romfs/which')), b'original')
+                self.assertEqual(n.read(n.node('program/1/romfs/which')), b'edition')
+                ver, p = pack_dump.program_dir(f, 1)
+                self.assertEqual((ver, pack_dump.program_id(p / 'exefs/main.npdm')), (0, EDITION))
+                self.assertEqual((p / 'exefs/main').read_bytes(), module(b'edition'))
+                self.assertIsNone(pack_dump.program_dir(f, 2))
+
+    def test_sibling_game_is_not_an_update(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            f = two_bases(root)
+            src = root / 'source'
+            (src / 'updates/1').rename(root / 'other')
+            (src / f'updates/{VER}').rename(src / f'updates/{VER + 1}')
+            write_nup(src, root / 'Sibling.nup', '--raw')
+            self.assertEqual(list(pack_dump.scan(f)[1]), [VER])
+
+    def test_refuse_unrelated_duplicate_or_mislabeled(self):
+        for tid, record in [(SWITCH, None), (EDITION + 0x2000, None), (SWITCH, EDITION),
+                            (EDITION + 0x2000, SWITCH), (EDITION, EDITION + 0x2000)]:
+            with self.subTest(tid=tid, record=record), tempfile.TemporaryDirectory() as tmp:
+                f = two_bases(Path(tmp), second=tid, record=record)
+                with self.assertRaisesRegex(pack_dump.Error, 'base packages|program ID'):
+                    pack_dump.scan(f)
+
+
 class Tools(Fixture):
     def test_pack_dump_scan(self):
         app, vers, dlc = pack_dump.scan(self.nup)
@@ -430,7 +550,7 @@ class Launcher(unittest.TestCase):
     STUB = '''package dev.nxnative.android;
 public final class BuildConfig {
     public static final String NX_FPS_PLANS = "";
-    public static final String NX_PROFILES = "040074A01BF12000\\tDonkey Kong Bananza\\t22852\\tabcdef012345\\t458752 main=aa";
+    public static final String NX_PROFILES = "040074A01BF12000\\tDonkey Kong Bananza\\t22852\\tabcdef012345\\t458752 main=aa\\n040015100B514001\\tEdition\\t1\\tabcdef012345\\t0 main=aa";
     public static final String NX_DMSH_VK_CHAIN = "6607c8d19abc";
     public static final String NX_DMSH_VK_ABI = "01b52a48538b";
     public static final String NX_DMSH_VK_ABI_COMPAT = "";
@@ -446,7 +566,19 @@ public final class BuildConfig {
             subprocess.run(['javac', '-d', str(t / 'classes')] + [str(src / f'{c}.java') for c in ('Nup', 'Nsp', 'NspCrypto', 'Nacp', 'Zstd', 'Pack', 'DumpLayout', 'BuildCheck', 'RomfsCheck', 'Profile', 'ShaderLibs', 'PickedPath', 'CopyPlan', 'Words')]
                            + [str(REPO / 'android/app/src/jvmtest/java/dev/nxnative/android/NupJvmTest.java'), str(t / 'BuildConfig.java')], check=True, capture_output=True, text=True)
             (t / 'run').mkdir()
-            r = subprocess.run(['java', '-cp', str(t / 'classes'), 'dev.nxnative.android.NupJvmTest', str(REPO), str(t / 'run')] + ([sys.executable] if have_zstd() else []),
+            two_bases(t / 'run/pair', reverse=True)
+            two_bases(t / 'run/bundled', original=0x010015100B514000, second=0x040015100B514001, record=0x010015100B514000)
+            two_bases(t / 'run/shared', reverse=True, record=SWITCH, compressed=have_zstd())
+            two_bases(t / 'run/nested', record=0, nested=True)
+            two_bases(t / 'run/incomplete', record=SWITCH, missing='exefs/main.npdm')
+            two_bases(t / 'run/unrelated', record=SWITCH, second=EDITION + 0x2000)
+            two_bases(t / 'run/data', data_only=True)
+            two_bases(t / 'run/duplicate', second=SWITCH)
+            two_bases(t / 'run/mislabeled', second=SWITCH, record=EDITION)
+            jvm = ['java', '-cp', str(t / 'classes'), 'dev.nxnative.android.NupJvmTest']
+            r = subprocess.run(jvm + ['editions', str(t / 'run')], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+            r = subprocess.run(jvm + [str(REPO), str(t / 'run')] + ([sys.executable] if have_zstd() else []),
                                capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
             self.assertRegex(r.stdout, r'^ok \d+')

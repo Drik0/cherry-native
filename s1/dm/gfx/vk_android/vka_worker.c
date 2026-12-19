@@ -20,6 +20,7 @@
 #if defined(__ANDROID__)
 #include "vka.h"
 #include "vka_qsched.h"
+#include "vka_cmdhandle.h"
 #include "../nvn/nvn_mtl.h"
 #include <stdlib.h>
 #include <string.h>
@@ -35,14 +36,19 @@ void vka_worker_waits(uint64_t *room_ns, uint64_t *sub_ns) { if (room_ns) *room_
 uint64_t vka_worker_sub_cpu(void) { return atomic_load(&g_sub_cpu_all); }   // a recording time far above it: the replay thread was blocked in the submission, not busy
 static uint64_t thread_cpu_ns(void) { struct timespec t; clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec; }
 
-enum { J_SUB = 1, J_PRESENT, J_FORGET, J_WAIT, J_PROG_FORGET };
+// J_PWAIT: a GPU wait on a window's acquire sync (hle_nvn.c, sync fenced 4): the worker goes on once the present that last showed the texture (ticket) has been handed to the
+// queue, so its copy is queued before anything the game draws into the texture next. The CPU acquire no longer waits for it (deferred to the sync, nvn_acq.h); its J_PRESENT
+// came earlier in this FIFO and was filled already, so the present thread needs nothing from the worker to finish it
+enum { J_SUB = 1, J_PRESENT, J_FORGET, J_WAIT, J_PROG_FORGET, J_PWAIT };
 typedef struct {
     int kind;
     uint64_t serial, fence, frame; int origin_ll;   // J_SUB: the queue, its window origin, the fence reserved for it, the game's frame when it submitted; J_WAIT: the queue, the fence it waits for
+    uint64_t prog_serial;                        // J_PROG_FORGET: the serial the finalize retires, or 0 (mtl_prog_forget)
     const uint8_t **h; int nh;                   // J_SUB: the command handles, in order
     qs_wsnap *ws; int nws;                       // J_SUB: what the syncs of its WAIT_SYNC records held when it was submitted
     int w0done, w0kind; volatile uint32_t *w0word; uint32_t w0mode, w0value; uint64_t w0fence;   // J_SUB: its first wait, when no event signal comes before it (qs_sub.w0kind)
-    uint64_t ticket; tex_t t; double period; int has_crop, crop[4]; vka_img *pin;   // J_PRESENT (pin: PEANUTS(upstream-candidate), vka_present_fill)
+    uint64_t ticket; tex_t t; double period; int has_crop, crop[4]; vka_img *pin;   // J_PRESENT (pin: PEANUTS(upstream-candidate), vka_present_fill); J_PWAIT: ticket
+    uint64_t pwait;                              // J_SUB (on the game's thread only): the newest present its WAIT_SYNC records on acquire syncs still wait for (a J_PWAIT before it)
 } job_t;
 enum { NJOB = 256 };
 static job_t g_q[NJOB]; static uint64_t g_qin, g_qout, g_pres_in, g_pres_out;   // jobs queued / done; presents queued / done
@@ -330,12 +336,14 @@ static void *worker_main(void *arg) {
             if (qon) { qs_force_all(&g_qs, QS_WHY_PRESENT); qs_publish(); }
             vka_qtrace(QT_PRESENT, 0, 0, j.ticket, 0, 0, 0, 0, NULL);
             vka_present_fill(j.ticket, &j.t, j.period, j.has_crop ? j.crop : NULL, j.pin);   // PEANUTS(upstream-candidate): j.pin
+        } else if (j.kind == J_PWAIT) {
+            mtl_present_wait(j.ticket);
         } else if (j.kind == J_FORGET) {
             if (qon) { qs_force_all(&g_qs, QS_WHY_FORGET); qs_publish(); }
             vka_rp_queue_forget(j.serial);
         } else if (j.kind == J_PROG_FORGET) {   // the program's address (job_t.serial); a park still open is released first, as for a queue finalized
             if (qon) { qs_force_all(&g_qs, QS_WHY_PROG); qs_publish(); }
-            vka_rp_prog_forget((const prog_t *)(uintptr_t)j.serial);
+            vka_rp_prog_forget((const prog_t *)(uintptr_t)j.serial, j.prog_serial);
         }
         uint64_t t2 = wns(); g_busy_ns += t2 - t1; if (j.kind == J_SUB) { g_sub_ns += t2 - t1; atomic_fetch_add_explicit(&g_sub_all, t2 - t1, memory_order_relaxed); atomic_fetch_add_explicit(&g_sub_cpu_all, thread_cpu_ns() - c1, memory_order_relaxed); }
         if (j.kind == J_PRESENT && j.ticket % 300 == 0) {
@@ -376,13 +384,17 @@ static void fence_syncs(const uint8_t *p, uint64_t fence, int depth, job_t *j, i
         op_hdr h; memcpy(&h, p, sizeof h);
         const void *a = p + 8;
         if (h.op == OP_END) return;
-        if (h.op == OP_JUMP) { memcpy(&p, a, 8); continue; }
-        if (h.op == OP_CALL) { uint64_t t; memcpy(&t, a, 8); if (depth < 16) fence_syncs((const uint8_t *)(uintptr_t)t, fence, depth + 1, j, cap); }
+        if (h.op == OP_JUMP) { memcpy(&p, a, 8); if (vka_cmd_bad(p)) { VRED_ONCE("submit: a JUMP to %p, which names no record: the list ends there", (const void *)p); return; } continue; }
+        if (h.op == OP_CALL) { uint64_t t; memcpy(&t, a, 8);
+            if (vka_cmd_bad((const void *)(uintptr_t)t)) VRED_ONCE("submit: a CALL to %p, which names no record: not followed", (const void *)(uintptr_t)t);
+            else if (depth < 16) fence_syncs((const uint8_t *)(uintptr_t)t, fence, depth + 1, j, cap); }
         if (h.op == OP_FENCE_SYNC) { sync_t *s; memcpy(&s, a, 8); s->fence = fence; s->fenced = 1; }
         if (h.op == OP_WAIT_SYNC && j) {
             const sync_t *s; memcpy(&s, a, 8);
+            uint64_t f = s && s->fenced ? s->fence : 0;
+            if (s && s->fenced == 4) { uint64_t tk = 0; nvn_acq_gpu_wait(s, &f, &tk); if (tk > j->pwait) j->pwait = tk; }   // an acquire sync: its fence, and its texture's previous present
             if (j->nws == *cap) { *cap = *cap ? 2 * *cap : 8; j->ws = realloc(j->ws, (size_t)*cap * sizeof *j->ws); }
-            j->ws[j->nws++] = (qs_wsnap){p, s && s->fenced ? s->fence : 0};
+            j->ws[j->nws++] = (qs_wsnap){p, f};
             if (!j->w0done) { j->w0done = 1; j->w0kind = 2; j->w0fence = j->ws[j->nws - 1].fence; }
         }
         if (h.op == OP_WAIT_EVENT && j && !j->w0done) { p_wait_event w; memcpy(&w, a, sizeof w); j->w0done = 1; if (w.val) { j->w0kind = 1; j->w0word = w.val; j->w0mode = w.mode; j->w0value = w.value; } }
@@ -398,7 +410,7 @@ static void fence_syncs(const uint8_t *p, uint64_t fence, int depth, job_t *j, i
 void mtl_queue_activate(uint64_t serial) { if (up()) g_pend_serial = serial; else { uint64_t f = vka_fp_host(NULL); vka_rp_queue_activate(serial); vka_fp_back(f); } }
 void mtl_set_queue_origin_lower_left(int on) { if (up()) g_pend_origin = on != 0; else vka_rp_set_queue_origin(on); }
 void mtl_queue_forget(uint64_t serial) { if (up()) { job_t j = {J_FORGET}; j.serial = serial; push(&j); } else { uint64_t f = vka_fp_host(NULL); vka_rp_queue_forget(serial); vka_fp_back(f); } }
-void mtl_prog_forget(const prog_t *p) { if (up()) { job_t j = {J_PROG_FORGET}; j.serial = (uint64_t)(uintptr_t)p; push(&j); } else { uint64_t f = vka_fp_host(NULL); vka_rp_prog_forget(p); vka_fp_back(f); } }
+void mtl_prog_forget(const prog_t *p, uint64_t serial) { if (up()) { job_t j = {J_PROG_FORGET}; j.serial = (uint64_t)(uintptr_t)p; j.prog_serial = serial; push(&j); } else { uint64_t f = vka_fp_host(NULL); vka_rp_prog_forget(p, serial); vka_fp_back(f); } }
 void mtl_sub_begin(void) {
     if (!up()) { uint64_t f = vka_fp_host(NULL); vka_rp_sub_begin(0); vka_fp_back(f); return; }   // PEANUTS: inline reserves at commit
     g_in_sub = 1; g_cur.nh = 0;
@@ -414,8 +426,14 @@ uint64_t mtl_sub_commit(void) {
     g_in_sub = 0;
     job_t j = {J_SUB}; j.serial = g_pend_serial; j.origin_ll = g_pend_origin; j.nh = g_cur.nh;
     j.h = malloc((size_t)(j.nh ? j.nh : 1) * sizeof *j.h); if (j.nh) memcpy(j.h, g_cur.h, (size_t)j.nh * sizeof *j.h);
+    { int bad, bi; const uint8_t *bv; int n = j.nh; j.nh = vka_cmd_keep(j.h, n, &bad, &bi, &bv);   // a handle that names no record would fault in the walk below (vka_cmdhandle.h)
+      if (bad) VRED_ONCE("submit: command handle %d of %d is %p, which names no record: left out (%d of this submission)", bi, n, (const void *)bv, bad); }
     j.fence = vka_fence_next(); j.frame = vka_frame();
-    int cap = 0; for (int i = 0; i < j.nh; i++) fence_syncs(j.h[i], j.fence, 0, &j, &cap);
+    if (nvn_recorded_cmd_sync()) {
+        int cap = 0;
+        for (int i = 0; i < j.nh; i++) fence_syncs(j.h[i], j.fence, 0, &j, &cap);
+    }
+    if (j.pwait) { job_t w = {J_PWAIT}; w.ticket = j.pwait; push(&w); }
     push(&j);
     return j.fence;
 }
@@ -423,6 +441,13 @@ uint64_t mtl_sub_commit(void) {
 void mtl_queue_wait_fence(uint64_t serial, uint64_t fence) {
     if (!fence || !up()) return;   // inline: in submission order, which already has the fence's submission before it
     job_t j = {J_WAIT}; j.serial = serial; j.fence = fence; j.frame = vka_frame(); push(&j);
+}
+// nvnQueueWaitSync on an acquire sync (hle_nvn.c): the later work waits for the texture's previous present on the worker (J_PWAIT); inline, the caller waits for it (0)
+int mtl_queue_wait_present(uint64_t serial, uint64_t ticket) {
+    (void)serial;
+    if (!ticket || !up()) return 0;
+    job_t j = {J_PWAIT}; j.ticket = ticket; push(&j);
+    return 1;
 }
 // nvnEventSignal wrote an event word on the CPU: a queue parked on it looks again
 // (a gate on the word opens now, from this thread)

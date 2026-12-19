@@ -42,6 +42,11 @@ static inline int rcg_decide(uint32_t mode, rcg_side a, rcg_side b, int gpu, int
     *which = a.pend ? 0 : 1; *inv = mode == 0;   // equal counts = the query read 0
     return RCG_GPU;
 }
+// min(samples, 1) is exactly the non-inverted predicate for a single draw.
+// An inverted comparison or a draw with its own count needs conditional rendering.
+static inline int rcg_use_count(int supported, int single, int inverted) {
+    return supported && single && !inverted;
+}
 // A copied query result in the predicate buffer's slot s % n still holds query s at record time while query s + n has not begun (its copy comes after it): head is the
 // next query's sequence number, lo..copied the queries whose copies are recorded
 static inline int rcg_slot_ok(uint64_t s, uint64_t lo, uint64_t copied, uint64_t head, uint64_t n) { return s >= lo && s < copied && head <= s + n; }

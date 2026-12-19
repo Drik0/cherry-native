@@ -100,6 +100,9 @@ public final class ModImporter {
             String npdmId = layout.exefs == null ? null : npdmTitleId(new File(layout.exefs, "main.npdm"));
             if (npdmId != null && !npdmId.equalsIgnoreCase(titleId)) return Result.fail("This mod is for another game: its exefs/main.npdm is for title ID "
                     + npdmId + ", not this game (" + titleId.toUpperCase(Locale.ROOT) + "). Not installed.");
+            // The Switch 2 packer takes no mod's code (scripts/pack_android.py has no --mod-exefs / --mod-patches): installed, its build would never be ready and Play would wait for it
+            if (titleId.toUpperCase(Locale.ROOT).startsWith("04") && (layout.exefs != null && hasFiles(layout.exefs) || layout.exefsPatches != null && hasIps(layout.exefsPatches)))
+                return Result.fail("This mod changes the game's code (exefs). For Switch 2 games the app takes mods that replace files (romfs) and cheats, not code yet. Not installed.");
             ModPort port = ModPort.find(ports, layout.root);
             // a port's install picked as it lies, with its record (another build folder's, a copy): taken with the record, so its mod kit updates it (PortInstall.carried)
             PortInstall.Receipt carried = port == null ? PortInstall.carried(layout.root, titleId) : null;
@@ -235,6 +238,15 @@ public final class ModImporter {
         return l;
     }
 
+    /** 350: a Switch 2 Edition made of two programs (The Legend of Zelda: Tears of the Kingdom 0400F2C0115B6001, Xenoblade Chronicles DE 0400FF500E34A001) reads its game
+     *  files from the Switch 1 program's RomFS, so translation and texture mods for it are made under that program's title ID (0100... ending in 0). That folder is taken as
+     *  this game's, for its romfs (the Switch 1 program's exefs and cheats are for other code). Before, such a mod was refused as "for title ID ..., not this game" */
+    static boolean isSwitch1Sibling(String folder, String titleId) {
+        if (folder == null || titleId == null || folder.length() != 16 || titleId.length() != 16 || !folder.matches("[0-9A-Fa-f]{16}")) return false;
+        String f = folder.toUpperCase(Locale.ROOT), g = titleId.toUpperCase(Locale.ROOT);
+        return g.startsWith("04") && f.startsWith("01") && f.substring(2, 15).equals(g.substring(2, 15)) && f.charAt(15) == '0';
+    }
+
     private static Layout detectHere(File staging, String titleId) {
         File atmosphere = new File(staging, "atmosphere");
         // PEANUTS: the atmosphere folder itself picked (or a download unpacked without it): contents/<title ID>/ at the top is Atmosphère's, not SD card files
@@ -245,18 +257,23 @@ public final class ModImporter {
             File[] tids = contents.listFiles(File::isDirectory);
             if (tids != null && tids.length > 0) {
                 File match = null, firstOther = null;
+                File sibling = null;
                 for (File t : tids) {
                     if (t.getName().equalsIgnoreCase(titleId)) match = t;
+                    else if (isSwitch1Sibling(t.getName(), titleId)) sibling = t;
                     else if (firstOther == null) firstOther = t;
                 }
+                boolean viaSibling = match == null && sibling != null;
+                if (viaSibling) match = sibling;
                 Layout l = new Layout();
                 addOnFolders(tids, titleId, l);   // contents/<an add-on's title ID>/romfs: files for that add-on, beside or without the game's own
                 if (match != null || !l.addOns.isEmpty()) {
                     if (match != null) {
                         l.root = match;
                         l.romfs = new File(match, "romfs");
-                        l.exefs = new File(match, "exefs");
-                        l.cheats = new File(match, "cheats");
+                        // (a Switch 1 sibling's exefs and cheats are for that program's code, not this game's: its romfs only)
+                        l.exefs = new File(match, viaSibling ? "(switch1-sibling: not used)" : "exefs");
+                        l.cheats = new File(match, viaSibling ? "(switch1-sibling: not used)" : "cheats");
                     }
                     l.exefsPatches = new File(atmosphere, "exefs_patches");
                     l.sdcard = inside ? new ArrayList<>() : sdcardFolders(staging);   // PEANUTS: an SD card's root: its other folders are the mod's SD card files
@@ -287,7 +304,7 @@ public final class ModImporter {
                     File[] mods = t.listFiles(File::isDirectory);
                     if (mods != null && mods.length == 1 && new File(mods[0], "romfs").isDirectory()) { ad.addOns.put(ai, new File(mods[0], "romfs")); ad.suggestedName = mods[0].getName(); }
                 }
-                else if (t.getName().equalsIgnoreCase(titleId)) match = t;
+                else if (t.getName().equalsIgnoreCase(titleId) || (match == null && isSwitch1Sibling(t.getName(), titleId))) match = t;
                 else if (other == null && t.getName().matches("[0-9A-Fa-f]{16}")) other = t.getName().toUpperCase(Locale.ROOT);
             }
             File[] named = match == null ? null : match.listFiles(File::isDirectory);
@@ -332,6 +349,12 @@ public final class ModImporter {
                 l.cheats = new File(candidate, "cheats");
                 l.exefsPatches = new File(candidate, "exefs_patches");
                 l.suggestedName = candidate.getName();
+                if (l.suggestedName.matches("0[14][0-9A-Fa-f]{14}")) {   // a title ID as the folder (many GameBanana zips): it names the game, not the mod
+                    boolean sibling = isSwitch1Sibling(l.suggestedName, titleId);
+                    if (!sibling && !l.suggestedName.equalsIgnoreCase(titleId)) l.mismatchedTitleId = l.suggestedName.toUpperCase(Locale.ROOT);
+                    if (sibling) { l.exefs = new File(candidate, "(switch1-sibling: not used)"); l.cheats = l.exefs; l.exefsPatches = l.exefs; }
+                    l.suggestedName = null;
+                }
                 return l;
             }
             if (nCandidates == 0 && !l.addOns.isEmpty()) return l;   // add-on files alone: named after the picked zip or folder, not a title ID

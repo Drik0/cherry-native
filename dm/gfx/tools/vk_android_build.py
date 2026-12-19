@@ -377,7 +377,7 @@ for _v, _ps in PAIRS.items():
 
 STAGE = {'vs': VK['STAGE_VS'], 'hs': VK['STAGE_TCS'], 'ds': VK['STAGE_TES'], 'gs': VK['STAGE_GS'], 'ps': VK['STAGE_FS'], 'cs': VK['STAGE_CS'], 'ts': VK['STAGE_TS'], 'ms': VK['STAGE_MS']}
 BIND_RANGE = {**STAGE, 'cs': VK['STAGE_VS'], 'ts': VK['STAGE_TCS'], 'ms': VK['STAGE_VS']}   # the stage whose set-0 binding range a stage's bindings use (dmsh_abi_vk.h)
-SSBO = {'vs': abi.C0_SSBO_VS, 'cs': abi.C0_SSBO_CS, 'gs': abi.C0_SSBO_GS, 'ps': abi.C0_SSBO_PS, 'ts': abi.C0_SSBO_TS, 'ms': abi.C0_SSBO_MS}
+SSBO = {'vs': abi.C0_SSBO_VS, 'cs': abi.C0_SSBO_CS, 'ds': abi.C0_SSBO_DS, 'gs': abi.C0_SSBO_GS, 'ps': abi.C0_SSBO_PS, 'ts': abi.C0_SSBO_TS, 'ms': abi.C0_SSBO_MS}
 # NVN2 mesh programs' per-primitive outputs (shader_split.py mesh_facts: "mesh" after -1, codes 4 + 4 g + c) → their pixel shaders' inputs at those locations
 # (vk_android_spv.py per_primitive_inputs). Such a pixel shader must be drawn with mesh programs only: one also paired with a vertex shader is left as it is, with a red line
 MESH_PRIM = collections.defaultdict(set); _prim_of = collections.defaultdict(dict)
@@ -387,7 +387,7 @@ for _k, _f in FACTS.items():
     _s = set()
     if -1 in _l[3:]:
         _e = _l.index(-2, _l.index(-1, 3)) if -2 in _l[_l.index(-1, 3):] else len(_l)
-        _s = {(c - 4) // 4 for c in _l[_l.index(-1, 3) + 1:_e] if c >= 4}
+        _s = {spv.PRIMITIVE_ID if c == 133 else (c - 4) // 4 for c in _l[_l.index(-1, 3) + 1:_e] if c >= 4}
     for _p in _f.get('pair', ()): MESH_PRIM[_p] |= _s; _prim_of[_p][_k] = _s
 for _p, _m in _prim_of.items():   # every mesh program drawn with one pixel shader must write the same inputs per primitive, or one of them mismatches its decorations
     if len({frozenset(s) for s in _m.values()}) > 1: print(f'[RED] pixel shader {_p}: its mesh programs write different inputs per primitive ' + ', '.join(f'{k} {sorted(s)}' for k, s in sorted(_m.items())), flush=True)
@@ -398,7 +398,7 @@ for _p in [p for p in MESH_PRIM if VS_OF.get(p)]:
 KIND = {abi.KIND_CBUF: 'CBUF', abi.KIND_C1: 'C1', abi.KIND_DRVCB: 'DRVCB', abi.KIND_SUPPORT: 'SUPPORT', abi.KIND_SBUF: 'SBUF', abi.KIND_SBUF_UBO: 'SBUF_UBO', abi.KIND_UBO_PTR: 'UBO_PTR',
         abi.KIND_TEX: 'TEX', abi.KIND_TBUF: 'TBUF', abi.KIND_IMG: 'IMG', abi.KIND_SAMP: 'SAMP', abi.KIND_SAMP_TEX: 'SAMP_TEX', abi.KIND_SAMP_ID: 'SAMP_ID', abi.KIND_TEX_UBO: 'TEX_UBO',
         abi.KIND_SAMP_UBO: 'SAMP_UBO', abi.KIND_TEX_C2A: 'TEX_C2A', abi.KIND_SAMP_C2A: 'SAMP_C2A', abi.KIND_TEX_POOL: 'TEX_POOL', abi.KIND_SAMP_POOL: 'SAMP_POOL',
-        abi.KIND_GMEM_MAP: 'GMEM_MAP', abi.KIND_GMEM_LOG: 'GMEM_LOG', abi.KIND_SHARED_SPILL: 'SHARED_SPILL', abi.KIND_IMG_UBO: 'IMG_UBO', abi.KIND_UNKNOWN: 'UNKNOWN'}
+        abi.KIND_GMEM_MAP: 'GMEM_MAP', abi.KIND_GMEM_LOG: 'GMEM_LOG', abi.KIND_SHARED_SPILL: 'SHARED_SPILL', abi.KIND_IMG_UBO: 'IMG_UBO', abi.KIND_IMG_POOL: 'IMG_POOL', abi.KIND_UNKNOWN: 'UNKNOWN'}
 KIND_NUM = {k: VK['KIND_' + v] for k, v in KIND.items()}
 SLOT_KINDS = {abi.KIND_CBUF, abi.KIND_SAMP, abi.KIND_SAMP_TEX, abi.KIND_TEX, abi.KIND_IMG, abi.KIND_TBUF, abi.KIND_SBUF, abi.KIND_UBO_PTR, abi.KIND_SBUF_UBO, abi.KIND_TEX_UBO, abi.KIND_SAMP_UBO, abi.KIND_SAMP_ID,
               abi.KIND_IMG_UBO}
@@ -407,7 +407,7 @@ POOL_SUFFIX = '_cb0_40000000'   # a handle traced to no slot indexes the pools b
 
 def sampler_half(name, ut=None):
     """The sampler of a texture name, as dmsh_build.py reflect gives the MSL <name>Smplr member: (kind, reg, off)"""
-    ut = ut or NS['decode_ubo_tex'](name)
+    ut = ut or NS['decode_ubo_tex'](name, push=True)
     if ut and ut[1][0] == 'c2': return abi.KIND_SAMP, ut[1][1], 0
     if ut: return (abi.KIND_SAMP_ID, ut[1][1], 0) if ut[1][0] == 'id' else (abi.KIND_SAMP_UBO, ut[1][0], ut[1][1])
     d = NS['decode_tex'](name)
@@ -424,7 +424,7 @@ def ubo_img(nm):
     mm = re.match(r'[a-z]+_i\w*?_cb(\d+)_([0-9A-F]+)', nm)
     if not mm: return None
     bank, h = int(mm.group(1)), int(mm.group(2), 16)
-    return (bank - 3, (h & 0x3fff) * 4) if 3 <= bank <= 16 and h >> 28 == 0 else None
+    return (bank - 3, (h & 0x3fff) * 4) if (3 <= bank <= 16 or bank == abi.PUSH_BANK) and h >> 28 == 0 else None
 
 
 def classify(stage, r, res, m):
@@ -439,10 +439,12 @@ def classify(stage, r, res, m):
         else: e.update(kind=abi.KIND_C1 if n == 1 else abi.KIND_DRVCB, reg=n)
     elif desc == spv.VK_STORAGE_BUFFER and re.fullmatch(r'[a-z]+_s(\d+)', nm):
         e.update(kind=abi.KIND_SBUF, index=int(re.fullmatch(r'[a-z]+_s(\d+)', nm).group(1)))
+    elif desc == spv.VK_STORAGE_IMAGE and r['count'] >= 33 and re.fullmatch(r'[a-z]+_i\w*?' + POOL_SUFFIX + r'(_\w*)?', nm):
+        e.update(kind=abi.KIND_IMG_POOL)   # an image handle picked at run time (BindlessElimination.cs NvnImagePoolLength)
     elif texlike and nm.endswith(POOL_SUFFIX) and (r['count'] == 0 or r['count'] >= 33):
         e.update(kind=abi.KIND_SAMP_POOL if desc == spv.VK_SAMPLER else abi.KIND_TEX_POOL)
         if desc not in (spv.VK_SAMPLER, spv.VK_SAMPLED_IMAGE): e['kind'] = abi.KIND_UNKNOWN   # a pool of combined or storage images: not in the ABI
-    elif texlike and (ut := NS['decode_ubo_tex'](nm, c2_sampler=desc in (spv.VK_COMBINED, spv.VK_SAMPLED_IMAGE, spv.VK_SAMPLER))):
+    elif texlike and (ut := NS['decode_ubo_tex'](nm, push=True, c2_sampler=desc in (spv.VK_COMBINED, spv.VK_SAMPLED_IMAGE, spv.VK_SAMPLER))):
         if desc == spv.VK_SAMPLER: e['kind'], e['reg'], e['off'] = sampler_half(nm, ut)
         elif desc == spv.VK_UNIFORM_TEXEL: e['kind'] = abi.KIND_UNKNOWN   # a bindless buffer texture: not implemented in the replay (as on Metal)
         else: e.update(kind=abi.KIND_TEX_UBO, reg=ut[0][0], off=ut[0][1])
@@ -472,7 +474,7 @@ def classify(stage, r, res, m):
         if raw:
             banks, handle = int(raw[1]), int(raw[2], 16)
             slot = (banks >> 16) - 4
-            if banks & 0xffff == 2 and 0 <= slot < 14:
+            if banks & 0xffff == 2 and (0 <= slot < 14 or slot == abi.PUSH_BANK - 3):
                 off = ((handle >> 14) & 0x3fff) * 4
                 texture_off = (handle & 0x3fff) * 4
                 if desc == spv.VK_SAMPLER:
@@ -511,7 +513,9 @@ def dim_byte(d):
     if d['array']: v |= VK['DIM_ARRAY']
     if d['ms']: v |= VK['DIM_MS']
     if d['depth']: v |= VK['DIM_DEPTH']
-    if d['type']: v |= VK['DIM_SINT'] if d['type'][1] else VK['DIM_UINT']
+    # Both numeric bits together are reserved for unsigned 64-bit storage images.
+    if d['type'] and tuple(d['type']) == (64, 0): v |= VK['DIM_UINT'] | VK['DIM_SINT']
+    elif d['type']: v |= VK['DIM_SINT'] if d['type'][1] else VK['DIM_UINT']
     return v
 
 
@@ -523,13 +527,15 @@ def place(stage, binds, m):
             e['set'] = VK['SET_POOL']
             e['binding'] = VK['POOL_TEX_BINDING'] if e['kind'] == abi.KIND_TEX_POOL else VK['POOL_SAMP_BINDING']
             e['count'] = VK['POOL_TEX_COUNT'] if e['kind'] == abi.KIND_TEX_POOL else VK['POOL_SAMP_COUNT']
+        elif e['kind'] == abi.KIND_IMG_POOL:
+            e['set'], e['binding'], e['count'] = VK['SET_POOL'], VK['POOL_IMG_BINDING'], VK['POOL_IMG_COUNT']
         else:
             if n >= VK['STAGE_BINDINGS']: raise ValueError(f'more than {VK["STAGE_BINDINGS"]} bindings in one stage')
             e['set'], e['binding'] = VK['SET_DRAW'], base + n; n += 1
         m.set_binding(e['id'], e['set'], e['binding'])
         if e['kind'] in SLOT_KINDS and e.get('reg') is None: e['flags'] |= VK['BF_NOSLOT']
-        if e['kind'] in (abi.KIND_IMG, abi.KIND_IMG_UBO) and m_atomic(m, e['id']): e['flags'] |= VK['BF_ATOMIC']
-        if e['kind'] in (abi.KIND_IMG, abi.KIND_IMG_UBO) and m_writes(m, e['id']): e['flags'] |= VK['BF_RW']
+        if e['kind'] in (abi.KIND_IMG, abi.KIND_IMG_UBO, abi.KIND_IMG_POOL) and m_atomic(m, e['id']): e['flags'] |= VK['BF_ATOMIC']
+        if e['kind'] in (abi.KIND_IMG, abi.KIND_IMG_UBO, abi.KIND_IMG_POOL) and m_writes(m, e['id']): e['flags'] |= VK['BF_RW']
 
 
 def m_atomic(m, vid):   # an image texel pointer on this image: its atomics
@@ -538,7 +544,8 @@ def m_atomic(m, vid):   # an image texel pointer on this image: its atomics
 
 
 def m_writes(m, vid):   # an OpImageWrite (99) of an image loaded from this variable, or an atomic on it
-    loads = {x[2] for x in m.ins if x[0] & 0xffff == spv.OP_LOAD and x[3] == vid}
+    vids = {vid} | {y[2] for y in m.ins if y[0] & 0xffff in (spv.OP_ACCESS_CHAIN, spv.OP_IN_BOUNDS_ACCESS_CHAIN) and y[3] == vid}   # (an array's elements)
+    loads = {x[2] for x in m.ins if x[0] & 0xffff == spv.OP_LOAD and x[3] in vids}
     return any(x[0] & 0xffff == 99 and x[1] in loads for x in m.ins) or m_atomic(m, vid)
 
 
@@ -643,7 +650,10 @@ def finish(key, w, job, c1):
             if rx.returncode or not os.path.exists(sp): return 'translation failed', ('integer-input retranslation: ' + rx.stderr.strip())[:160], None
             res = json.load(open(os.path.join(w, key + '.res.json'))); m = spv.Module(open(sp, 'rb').read())
     vcull = stage == 'gs' and spv.private_viewport_mask(m)   # before strip_unused_caps: the capability goes with the output
+    try: spv.wide_image_atomics(m)
+    except ValueError as e: return 'wide image atomic failed', str(e)[:160], None
     dropped = spv.strip_unused_caps(m)
+    spv.atomic_image_formats(m)   # 350: image atomics on R32 / R64 typed images, as Vulkan requires (vk_android_spv.py atomic_image_formats)
     added = spv.formatless_storage_caps(m)
     n_precise = spv.precise_minmax(m)
     spv.txq_extra_components(m)   # a size query's component past the image's dimensions (vk_android_spv.py txq_extra_components)
@@ -653,7 +663,7 @@ def finish(key, w, job, c1):
     # returns a load of the Function variable its parameter was stored to, not the parameter, and the pass matched none (Pokopia's af8f64d9f5542ef2: 0 calls replaced, 5,224 after)
     spv.scale_identity(m)
     if not hmma: spv.loop_pool_search(m)   # the raw helpers' pool table search one loop of one step (vk_android_spv.py loop_pool_search)
-    spv.pool_ubo_textures(m)   # preserve the dynamic UBO handle before the descriptor layout is assigned
+    spv.pool_ubo_textures(m, abi.PUSH_BANK)   # preserve the dynamic UBO handle before the descriptor layout is assigned
     binds = [classify(stage, r, res, m) for r in m.resources()]
     storage_slots(stage, binds, res)
     try: place(stage, binds, m)
@@ -665,7 +675,9 @@ def finish(key, w, job, c1):
     if stage == 'vs':
         want_in = set().union(*[PS_INPUTS.get(p, set()) for p in PAIRS.get(key, ())]) if PAIRS.get(key) else set()
         pad = spv.init_outputs(m, want_in)
-    elif stage == 'ps': PS_INPUTS[key] = set(m.io(spv.SC_INPUT))
+    elif stage == 'ps':
+        spv.per_vertex_inputs(m)   # 350: LDTRAM's per-vertex reads as PerVertexKHR arrays at their attribute's location, before the paired vertex shaders read the inputs below
+        PS_INPUTS[key] = set(m.io(spv.SC_INPUT))
     prim = spv.per_primitive_inputs(m, MESH_PRIM[key]) if stage == 'ps' and key in MESH_PRIM else []
     gl = stage in ('vs', 'ds', 'gs') and spv.gl_depth(m, VK['SPEC_GL_DEPTH'])
     if stage == 'ms':   # the translator adds the constant itself (job gl_depth_spec: a mesh program may not read its outputs back)
@@ -688,7 +700,7 @@ def finish(key, w, job, c1):
     if gl: fa['flags'] |= VK['F_GL_DEPTH']
     if alpha: fa['flags'] |= VK['F_ALPHA_TEST']
     if vcull: fa['flags'] |= VK['F_VIEWPORT_CULL']
-    if prim or (stage == 'ms' and (res.get('mesh') or {}).get('primitive_locations')): fa['flags'] |= VK['F_MESH_PRIM']
+    if prim or (stage == 'ms' and ((res.get('mesh') or {}).get('primitive_locations') or (res.get('mesh') or {}).get('primitive_id'))): fa['flags'] |= VK['F_MESH_PRIM']
     fa['uint_mask'] = uint_mask; fa['variants'] = [v for v, _ in mods]
     name, k = loc[key]
     shared = job.get('shared') or 0
@@ -1181,12 +1193,16 @@ if MANIFEST and _out_m:   # a manifest of another key set: only the keys it has 
     print(f'delta: {len(_out_m)} of the {len(keys)} shaders of this build are not in the manifest (another selection): translated, not checked, from {_out_m[0]}', flush=True)
 if MANIFEST and want and len(_in_m) < len(MANIFEST['hashes']):
     print(f'delta: the manifest has {len(MANIFEST["hashes"]) - len(_in_m)} shaders this key list does not build', flush=True)
-if MANIFEST:
-    _cand = delta.reuse_candidates(MANIFEST, keys, heads)
+# Prepare can prove individual outputs locally even for games with no published
+# manifest. A published hash or an explicit "-" always wins over the local index.
+_local = globals().get('PREPARE_HASHES') if not RAW else None
+if MANIFEST or _local:
+    _expected = {'hashes': {**(_local or {}), **(MANIFEST['hashes'] if MANIFEST else {})}}
+    _cand = delta.reuse_candidates(_expected, keys, heads)
     if _cand: stage('looking for shaders the older library already has')
     _libs = older_libraries() if _cand else []
     def _reuse(k):
-        L, ent, errs = delta.find_entry(MANIFEST, k, _libs, zstd)
+        L, ent, errs = delta.find_entry(_expected, k, _libs, zstd)
         if L is None: return k, None, '; '.join(errs) or None, None
         _, e, b, c1, mods = ent
         refl = {'stage': STAGE_OF[k], 'reused': L.version, 'lib': {'entry': delta.zeroed(e).hex(), 'binds': b.hex(), 'c1': c1.hex()}}
@@ -1566,7 +1582,14 @@ if _bad and os.environ.get('DMSH_VK_REQUIRE_ALL') == '1':   # the phone's job: a
     _there = delta.not_built_there(_excuse, [r[0] for r in _bad])   # "-" in the profile's manifest of this version: they did not build in the Mac's full build either
     if _there: print(f'{len(_there)} shaders did not build, as in the Mac\'s build of this version (the profile\'s {delta.MANIFEST} has them as "-"): ' + ', '.join(sorted(_there)[:5]), flush=True)
     _bad = [r for r in _bad if r[0] not in _there]
-    for lvl, n in collections.Counter(r[1] for r in _bad).items(): print(f'[RED] {lvl}: {n} shaders, e.g. {next(r for r in _bad if r[1] == lvl)[0]}: ' + next(r for r in _bad if r[1] == lvl)[2])
+    for lvl, n in collections.Counter(r[1] for r in _bad).items():
+        # Two failures in one stage are common. Keep both keys in the phone's Details.
+        examples = []
+        for key, status, error, _ in _bad:
+            if status == lvl:
+                examples.append(f"{key}: {' '.join(error.split())[:180]}")
+                if len(examples) == 2: break
+        print(f'[RED] {lvl}: {n} shaders, e.g. ' + ', '.join(examples), flush=True)
     if _bad: sys.exit(f'[RED] {len(_bad)} of {len(results)} shaders did not build: no library written (DMSH_VK_REQUIRE_ALL)')
 if not want:
     for n in os.listdir(out):

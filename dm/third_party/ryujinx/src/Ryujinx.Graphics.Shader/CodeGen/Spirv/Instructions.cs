@@ -725,12 +725,12 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             {
                 throw new NotSupportedException("Metal 64-bit image atomics support a max or min with no result on 2D/2D-array/3D images only.");
             }
-            if (bounded && (declaration.IsIndexed ||
+            if (bounded && ((wide && declaration.IsIndexed) ||
                 (texOp.Type != SamplerType.TextureBuffer && texOp.Type != SamplerType.Texture2D &&
                  texOp.Type != (SamplerType.Texture2D | SamplerType.Array) && texOp.Type != SamplerType.Texture3D) ||
                 (texOp.Format != TextureFormat.R32Uint && texOp.Format != TextureFormat.R32Sint && !wide)))
             {
-                throw new NotSupportedException("Metal image atomics support non-indexed 32-bit buffer/2D/2D-array/3D images only.");
+                throw new NotSupportedException("Metal image atomics support 32-bit buffer/2D/2D-array/3D images only.");
             }
 
             SpvInstruction resultType = context.GetType(componentType);
@@ -740,7 +740,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             {
                 SpvInstruction textureIndex = Src(AggregateType.S32);
 
-                image = context.AccessChain(imagePointerType, image, textureIndex);
+                image = context.AccessChain(declaration.ImagePointerType, image, textureIndex);
                 MarkNonUniform(context, image);
             }
 
@@ -784,6 +784,10 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                 SpvInstruction compareType = pCount == 1 ? boolType : context.TypeVector(boolType, pCount);
                 SpvInstruction coords = context.Bitcast(coordType, pCoords);
                 SpvInstruction loaded = context.Load(declaration.ImageType, image);
+                if (declaration.IsIndexed)
+                {
+                    MarkNonUniform(context, loaded);
+                }
                 SpvInstruction extent = context.ImageQuerySize(coordType, loaded);
                 SpvInstruction inside = context.ULessThan(compareType, coords, extent);
                 if (pCount != 1)
@@ -802,6 +806,10 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             }
 
             SpvInstruction pointer = context.ImageTexelPointer(imagePointerType, image, pCoords, context.Constant(context.TypeU32(), 0));
+            if (declaration.IsIndexed)
+            {
+                MarkNonUniform(context, pointer);
+            }
             SpvInstruction one = context.Constant(context.TypeU32(), 1);
             SpvInstruction zero = context.Constant(context.TypeU32(), 0);
 
@@ -1693,9 +1701,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             int srcIndex = 0;
 
             SamplerDeclaration declaration = context.Samplers[texOp.GetTextureSetAndBinding()];
-            SpvInstruction image = GenerateSampledImageLoad(context, texOp, declaration, ref srcIndex);
-
-            image = context.Image(declaration.ImageType, image);
+            SpvInstruction image = GenerateQueryImageLoad(context, texOp, declaration, ref srcIndex);
 
             SpvInstruction result = context.ImageQuerySamples(context.TypeS32(), image);
 
@@ -1709,9 +1715,7 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             int srcIndex = 0;
 
             SamplerDeclaration declaration = context.Samplers[texOp.GetTextureSetAndBinding()];
-            SpvInstruction image = GenerateSampledImageLoad(context, texOp, declaration, ref srcIndex);
-
-            image = context.Image(declaration.ImageType, image);
+            SpvInstruction image = GenerateQueryImageLoad(context, texOp, declaration, ref srcIndex);
 
             if (texOp.Index == 3)
             {
@@ -1980,8 +1984,156 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
             return true;
         }
 
+        // nxnative: read indexed fragment inputs directly from per-location Input vec4 variables instead
+        // of a 256-byte local array (avoids Apple AGX FB25954515: thread-stack allocas > 128 B read 0.0f
+        // in fragment discard paths on both Metal 3 and Metal 4, void and colour-returning shaders).
+        private static bool TryGenerateIndexedFragmentInputLoad(CodeGenContext context, AstOperation operation, out OperationResult result)
+        {
+            result = OperationResult.Invalid;
+
+            if (context.IndexedFragmentInputs == null ||
+                operation.SourcesCount < 2 ||
+                operation.GetSource(0) is not AstOperand varId ||
+                varId.Type != OperandType.Constant ||
+                (IoVariable)varId.Value != IoVariable.UserDefined)
+            {
+                return false;
+            }
+
+            SpvInstruction[] inputs = context.IndexedFragmentInputs;
+            AggregateType scalarType = context.IndexedFragmentInputScalarType;
+            SpvInstruction scalarSpvType = context.GetType(scalarType);
+            SpvInstruction vecSpvType = context.IndexedFragmentInputElemType;
+            SpvInstruction s32 = context.TypeS32();
+
+            bool hasComponent = operation.SourcesCount >= 3;
+            bool constComponent = hasComponent &&
+                operation.GetSource(2) is AstOperand compOp &&
+                compOp.Type == OperandType.Constant;
+            int constCompVal = constComponent ? ((AstOperand)operation.GetSource(2)).Value : 0;
+
+            SpvInstruction ZeroScalar() => scalarType switch
+            {
+                AggregateType.FP32 => context.Constant(scalarSpvType, 0f),
+                AggregateType.S32 => context.Constant(scalarSpvType, 0),
+                _ => context.Constant(scalarSpvType, 0u),
+            };
+
+            SpvInstruction ZeroVec()
+            {
+                SpvInstruction z = ZeroScalar();
+                return context.ConstantComposite(vecSpvType, z, z, z, z);
+            }
+
+            SpvInstruction LoadLoc(int loc, bool scalarOnly)
+            {
+                if (scalarOnly)
+                {
+                    if ((uint)constCompVal >= 4u)
+                    {
+                        return ZeroScalar();
+                    }
+
+                    SpvInstruction ptr = context.AccessChain(
+                        context.TypePointer(StorageClass.Input, scalarSpvType),
+                        inputs[loc],
+                        context.Constant(s32, constCompVal));
+                    return context.Load(scalarSpvType, ptr);
+                }
+
+                return context.Load(vecSpvType, inputs[loc]);
+            }
+
+            if (operation.GetSource(1) is AstOperand locOp && locOp.Type == OperandType.Constant)
+            {
+                int loc = locOp.Value;
+                if ((uint)loc >= (uint)inputs.Length)
+                {
+                    result = hasComponent
+                        ? new OperationResult(scalarType, ZeroScalar())
+                        : new OperationResult(AggregateType.Vector4 | scalarType, ZeroVec());
+                    return true;
+                }
+
+                if (constComponent)
+                {
+                    result = new OperationResult(scalarType, LoadLoc(loc, scalarOnly: true));
+                }
+                else if (hasComponent)
+                {
+                    SpvInstruction vec = LoadLoc(loc, scalarOnly: false);
+                    SpvInstruction compIdx = context.Get(AggregateType.S32, operation.GetSource(2));
+                    result = new OperationResult(scalarType, context.VectorExtractDynamic(scalarSpvType, vec, compIdx));
+                }
+                else
+                {
+                    result = new OperationResult(AggregateType.Vector4 | scalarType, LoadLoc(loc, scalarOnly: false));
+                }
+
+                return true;
+            }
+
+            SpvInstruction locIdx = context.Get(AggregateType.S32, operation.GetSource(1));
+            SpvInstruction switchType = constComponent ? scalarSpvType : vecSpvType;
+            SpvInstruction defaultLabel = context.Label();
+            SpvInstruction mergeLabel = context.Label();
+            SpvInstruction[] caseLabels = new SpvInstruction[inputs.Length];
+            Spv.Generator.IOperand[] switchTargets = new Spv.Generator.IOperand[inputs.Length * 2];
+
+            for (int i = 0; i < inputs.Length; i++)
+            {
+                caseLabels[i] = context.Label();
+                switchTargets[i * 2] = (SpvLiteralInteger)i;
+                switchTargets[i * 2 + 1] = caseLabels[i];
+            }
+
+            context.SelectionMerge(mergeLabel, SelectionControlMask.MaskNone);
+            context.Switch(locIdx, defaultLabel, switchTargets);
+
+            SpvInstruction[] phiParams = new SpvInstruction[(inputs.Length + 1) * 2];
+            for (int i = 0; i < inputs.Length; i++)
+            {
+                context.AddLabel(caseLabels[i]);
+                SpvInstruction val = LoadLoc(i, scalarOnly: constComponent);
+                context.Branch(mergeLabel);
+                phiParams[i * 2] = val;
+                phiParams[i * 2 + 1] = caseLabels[i];
+            }
+
+            context.AddLabel(defaultLabel);
+            SpvInstruction defaultVal = constComponent ? ZeroScalar() : ZeroVec();
+            context.Branch(mergeLabel);
+            phiParams[inputs.Length * 2] = defaultVal;
+            phiParams[inputs.Length * 2 + 1] = defaultLabel;
+
+            context.AddLabel(mergeLabel);
+            SpvInstruction selected = context.Phi(switchType, phiParams);
+
+            if (constComponent)
+            {
+                result = new OperationResult(scalarType, selected);
+            }
+            else if (hasComponent)
+            {
+                SpvInstruction compIdx = context.Get(AggregateType.S32, operation.GetSource(2));
+                result = new OperationResult(scalarType, context.VectorExtractDynamic(scalarSpvType, selected, compIdx));
+            }
+            else
+            {
+                result = new OperationResult(AggregateType.Vector4 | scalarType, selected);
+            }
+
+            return true;
+        }
+
         private static OperationResult GenerateLoadOrStore(CodeGenContext context, AstOperation operation, bool isStore)
         {
+            if (!isStore && operation.StorageKind == StorageKind.Input &&
+                TryGenerateIndexedFragmentInputLoad(context, operation, out OperationResult indexedInput))
+            {
+                return indexedInput;
+            }
+
             // nxnative (after azmasm/switch2mac, MIT): a Switch 2 mesh program's store into its per-vertex / per-primitive planes goes straight into the mesh outputs
             // (CodeGenContext.MeshPlaneStore, written by SpirvGenerator.GenerateMeshEntry), so the values are not held twice
             if (isStore && operation.StorageKind == StorageKind.SharedMemory && context.Properties.Mesh is { IsMesh: true } mesh && operation.SourcesCount == 3 &&
@@ -2313,11 +2465,6 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
                         : (isOutput ? context.Outputs : context.Inputs);
 
                     baseObj = dict[ioDefinition];
-
-                    if (baseObj == context.IndexedFragmentInputArray)
-                    {
-                        storageClass = StorageClass.Private;
-                    }
                     break;
 
                 default:
@@ -2450,6 +2597,36 @@ namespace Ryujinx.Graphics.Shader.CodeGen.Spirv
 
                 return context.CompositeExtract(context.GetType(swizzledResultType), vector, (SpvLiteralInteger)componentIndex);
             }
+        }
+
+        // nxnative: the image a size, level or sample count query reads. A query the translator adds itself (TexturePass: the gather bias, the texel offsets) names its texture but
+        // no sampler, also when the texture is the pool of separate images: that image is loaded as it is declared (loading it as a combined one is invalid SPIR-V, which
+        // SPIRV-Cross let pass; 24 of The Witcher 3's compute shaders)
+        private static SpvInstruction GenerateQueryImageLoad(CodeGenContext context, AstTextureOperation texOp, SamplerDeclaration declaration, ref int srcIndex)
+        {
+            if (texOp.IsSeparate || !declaration.IsSeparate)
+            {
+                return context.Image(declaration.ImageType, GenerateSampledImageLoad(context, texOp, declaration, ref srcIndex));
+            }
+
+            SpvInstruction image = declaration.Image;
+
+            if (declaration.IsIndexed)
+            {
+                SpvInstruction textureIndex = context.Get(AggregateType.S32, texOp.GetSource(srcIndex++));
+
+                image = context.AccessChain(declaration.SampledImagePointerType, image, textureIndex);
+                MarkNonUniform(context, image);
+            }
+
+            image = context.Load(declaration.ImageType, image);
+
+            if (declaration.IsIndexed)
+            {
+                MarkNonUniform(context, image);
+            }
+
+            return image;
         }
 
         private static SpvInstruction GenerateSampledImageLoad(CodeGenContext context, AstTextureOperation texOp, SamplerDeclaration declaration, ref int srcIndex)

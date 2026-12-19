@@ -62,6 +62,8 @@ class Grid(unittest.TestCase):
         text = VIEW.read_text()
         self.assertIn('BananaGrid.hit(', text)
         self.assertIn('RESPAWN_MS = 5000', text)
+        self.assertIn('postFrameCallbackDelayed(this, IDLE_FRAME_MS)', text)
+        self.assertIn('removeFrameCallback(this)', text)
 
 
 if __name__ == '__main__':

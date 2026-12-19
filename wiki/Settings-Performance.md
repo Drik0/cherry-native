@@ -84,6 +84,7 @@ Folded on a phone; tap **Show**. These are for testers; the defaults are the tes
 
 | Row | What it does | Default |
 |---|---|---|
+| **GPU diagnostics** | Turn this on for a game that freezes or shows visual glitches. Restart the game, reproduce the problem, then choose **Storage** → **Share log**. Turn it off again for normal play because the extra logging can slow the game. | Off |
 | **GPU timing** | What the game's GPU timestamps measure. **Per segment** lets a game's dynamic resolution and frame pacing see the real GPU time; **Per submission** is the older behaviour. | Game default (from the profile) |
 | **Instanced draws** | Repeated meshes drawn as one. | Off. A tester lost the GPU on Adreno 830 with Turnip in 1 to 2 of 5 starts with it or Classic render passes on (open). |
 | **Classic render passes** | Less CPU for each pass on Qualcomm's driver. | Off (same open report) |

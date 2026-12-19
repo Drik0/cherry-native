@@ -55,8 +55,13 @@ public final class CheatPick {
                 List<CheatImport.In> in;
                 if (folder) {
                     String path = path("treeToPath", u);
-                    if (path == null || !new File(path).isDirectory()) throw new IOException("That folder is not on the phone's storage (a cloud provider, say). Pick one on the phone or its SD card.");
-                    File dir = new File(path);
+                    File dir = path == null ? null : new File(path);
+                    if (dir == null || dir.listFiles() == null) {   // (350, issue #16) no path the app can list: a copy through the picker's grant (ModImportUi.copyTree)
+                        File tmp = new File(a.getCacheDir(), "cheat_tree_" + System.nanoTime());
+                        try { ModImportUi.copyTree(a, u, tmp); } catch (IOException | RuntimeException e) { ModImportUi.deleteTree(tmp); throw e; }
+                        tmp.deleteOnExit();
+                        dir = tmp;
+                    }
                     r.name = dir.getName();
                     r.from = CheatSources.FROM_FOLDER;
                     in = CheatImport.fromFolder(dir, paths);

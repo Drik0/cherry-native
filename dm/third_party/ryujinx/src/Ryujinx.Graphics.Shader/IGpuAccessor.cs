@@ -50,7 +50,7 @@ namespace Ryujinx.Graphics.Shader
 
         /// <summary>
         /// NVN2 (Switch 2) graphics stages: the stage's own constant bank, c[25 + stage index], which holds the buffer entries the game pushes into graphics push block
-        /// 1 + stage index; the translator maps it onto that block of c[24] (AStageBlock). -1 for other shaders.
+        /// 1 + stage index; the translator maps it onto that block of c[24] (APushBlock, which now takes any block of the group). -1 for other shaders.
         /// </summary>
         int QueryAmpereStageBank()
         {

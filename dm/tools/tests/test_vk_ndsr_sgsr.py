@@ -1,4 +1,4 @@
-"""Packed UNORM SGSR eligibility and the embedded shader's RGB/alpha store."""
+"""Packed UNORM SGSR and Lite eligibility and the embedded shader's RGB/alpha store."""
 from pathlib import Path
 import math
 import operator
@@ -85,9 +85,15 @@ int main(void) {
             subprocess.run([str(exe)], check=True)
 
     @unittest.skipUnless(shutil.which("spirv-val") and shutil.which("spirv-dis"), "SPIRV-Tools needed")
-    def test_embedded_shader_decodes_srgb_and_stores_opaque_alpha(self):
-        header = (VK / "vka_ndsr_sgsr.h").read_text()
-        array = header.split("vka_ndsr_sgsr_unorm[] = {", 1)[1].split("};", 1)[0]
+    def test_embedded_shaders_decode_once_and_store_opaque_alpha(self):
+        self.check_shader("sgsr", "sgsr_unorm", 2)
+        self.check_shader("fsr", "rcas_unorm", 1)
+        for transfer in (0, 1, 2):
+            self.check_shader("fsr4in", "fsr4in", 1, transfer)
+
+    def check_shader(self, header, name, count, transfer=None):
+        source = (VK / f"vka_ndsr_{header}.h").read_text()
+        array = source.split(f"vka_ndsr_{name}[] = {{", 1)[1].split("};", 1)[0]
         words = [int(word, 16) for word in re.findall(r"0x[0-9a-f]{8}", array)]
         with tempfile.TemporaryDirectory() as tmp:
             spv = Path(tmp) / "unorm.spv"
@@ -95,32 +101,50 @@ int main(void) {
             subprocess.run(["spirv-val", "--target-env", "vulkan1.1", str(spv)], check=True)
             asm = subprocess.check_output(["spirv-dis", str(spv)], text=True)
 
-        self.assertIn("OpCapability StorageImageExtendedFormats", asm)
-        self.assertRegex(asm, r"OpTypeImage %float 2D 0 0 0 2 Rgb10A2\b")
-        # Evaluate the terminal math in the shipped SPIR-V for every store,
-        # supplying the spatial filter's reconstructed RGB at the FClamp input.
+        if transfer is None:
+            self.assertIn("OpCapability StorageImageExtendedFormats", asm)
+            self.assertRegex(asm, r"OpTypeImage %float 2D 0 0 0 2 Rgb10A2\b")
+        else:
+            self.assertRegex(asm, r"OpTypeImage %float 2D 0 0 0 2 Rgba16f\b")
+        # Evaluate shipped stores. Lite decodes before reconstruction and
+        # writes linear values. SGSR decodes after reconstruction.
         defs = {result: expr.split() for result, expr in
                 re.findall(r"^\s*(%\w+) = (.+)$", asm, flags=re.M)}
         stores = re.findall(r"OpImageWrite %\w+ %\w+ (%\w+)", asm)
-        self.assertEqual(len(stores), 2)  # bilinear/nearest, SGSR
+        self.assertEqual(len(stores), count)
         fixture = (
             ((0.0, 0.5, 1.0), (0.0, 0.21404114, 1.0)),
             ((0.02, 0.04044, 0.04046), (0.001547988, 0.003130031, 0.003131595)),
             ((-0.2, 1.2, float("nan")), (0.0, 1.0, 0.0)),
         )
-        operations = {"OpFMul": operator.mul, "OpFAdd": operator.add,
+        if name == "rcas_unorm":
+            fixture = ((fixture[0][0], fixture[0][0]), fixture[2])
+        elif transfer is not None:
+            fixture = fixture[:2]  # UNORM samples are finite and in range
+            if transfer != 2:
+                fixture = [(rgb, tuple(x ** (transfer + 1) for x in rgb)) for rgb, _ in fixture]
+        operations = {"FMax": max, "FMin": min, "OpFMul": operator.mul, "OpFAdd": operator.add,
                       "OpFOrdGreaterThanEqual": operator.ge, "Pow": operator.pow,
                       "OpIsNan": math.isnan, "FClamp": lambda x, lo, hi: min(max(x, lo), hi),
                       "OpSelect": lambda flag, yes, no: yes if flag else no}
 
+        if transfer is not None:
+            # Identify the selected incoming block for each transfer branch.
+            branches = {yes: cond for cond, yes in re.findall(r"OpBranchConditional (%\w+) (%\w+)", asm)}
+
         for rgb, expected in fixture:
             values = {expr[4]: rgb for expr in defs.values()
-                      if expr[:2] == ["OpExtInst", "%v3float"] and expr[3] == "FClamp"}
+                      if expr[:2] == ["OpExtInst", "%v3float"] and expr[3] == ("FClamp" if transfer is None else "FMax")}
 
             def evaluate(result):
                 if result in values:
                     return values[result]
                 op, _, *args = defs[result]
+                if op == "OpPhi":
+                    unchanged, _, converted, block = args
+                    condition = defs[branches[block]]
+                    self.assertEqual(condition[0], "OpIEqual")
+                    return evaluate(converted if transfer == evaluate(condition[-1]) else unchanged)
                 if op == "OpConstant":
                     return float(args[0])
                 if op in ("OpConstantComposite", "OpCompositeConstruct"):

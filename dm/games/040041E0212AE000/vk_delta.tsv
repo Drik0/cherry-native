@@ -1,6 +1,6 @@
 # The Android shader library delta manifest (dm/gfx/tools/vk_android_delta.py, android/SHADERS.md#delta-updates): the hash of every shader's library entry in
 # the version below, from a full Mac build; "-" for a shader that did not build. Hashes only. "from" rows: shaders a phone with that older library translates
-version	ffef6249a256
+version	afeb2fcd504c
 game	040041E0212AE000
 inputs	48fb7f0c192e
 02cab11898ec6e42	-

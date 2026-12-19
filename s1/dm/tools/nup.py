@@ -31,7 +31,7 @@ FILE = struct.Struct('<IIQQQ32sBBH12s')       # file record, 0x50 (§3.4)
 NONE = 0xFFFFFFFF
 BASE, UPDATE, ADDON = 0, 1, 2
 KINDS = {BASE: 'base', UPDATE: 'update', ADDON: 'addon', 3: 'addon_update', 4: 'system'}   # 3 and 4 are reserved: accepted in a file, never selected
-RAW, ZSTD = 0, 1
+RAW, ZSTD, LZ4B = 0, 1, 2   # LZ4B: other NUP packers' container of 64 KiB LZ4 blocks (_Lz4b)
 SMALL = 64 << 20   # a zstd file up to this size is decompressed into memory at its first read; a larger one is streamed
 PEEK = 1 << 20     # a read that ends within this many bytes of a file's start, and before its end, decompresses only up to the read's end (_Zstd._prefix)
 SELECTOR = re.compile(r'((?:program/(?:[1-9]|1[0-5])/)?(?:base|update/[0-9]+)|addon/[0-9a-fA-F]{16})(?:/(.*))?', re.S)   # PEANUTS: program/<n>/ (peanuts-docs/development/android/NUP.md, Programs)
@@ -145,14 +145,20 @@ class Nup:
                 if magic != MAGIC: raise Error(f'{path}: NUP format {magic[3]}, this reader knows format 1')
                 if hsize < SB.size: raise Error(f'{path}: header size {hsize:#x} is below 0x80')
                 if flags: raise Error(f'{path}: unknown superblock flags {flags:#x}')
-                if fsize != st.st_size: raise Error(f'{path}: {st.st_size} bytes, the superblock says {fsize} (a copy cut off, or not a whole NUP file)')
-                if toc_off != hsize or blob % 16 or blob < toc_off + toc_size or blob > fsize or toc_size < TOC.size: raise Error(f'{path}: bad region bounds in the superblock')
+                # The other layout (other NUP packers, which also write codec 2, LZ4B): the extents right after the header, the TOC last and ending the file
+                # (blob = the file's end; fsize then counts the content, not the file). Extents then end where the TOC starts
+                trailing = toc_off > hsize and toc_size >= TOC.size and toc_off + toc_size == st.st_size and blob == st.st_size
+                if trailing: blob, fsize = hsize, toc_off
+                elif fsize != st.st_size: raise Error(f'{path}: {st.st_size} bytes, the superblock says {fsize} (a copy cut off, or not a whole NUP file)')
+                if trailing: pass
+                elif toc_off != hsize or blob % 16 or blob < toc_off + toc_size or blob > fsize or toc_size < TOC.size: raise Error(f'{path}: bad region bounds in the superblock')
                 if not npk: raise Error(f'{path}: no packages')
                 toc = pread(fd, toc_size, toc_off)
         finally: os.close(fd)
         if len(toc) != toc_size: raise Error(f'{path}: TOC cut off')
         if toc_sha is not None and hashlib.sha256(toc).digest() != toc_sha: raise Error(f'{path}: the TOC does not match its SHA-256 (damaged)')
         self.toc, self.blob, self.size = toc, blob, fsize
+        trailing_toc = not self.synthetic and trailing
         tm, tpk, nd, nf, pool, pool_size, _ = TOC.unpack_from(toc, 0)
         if tm != TOC_MAGIC: raise Error(f'{path}: bad TOC magic')
         if tpk != npk: raise Error(f'{path}: {npk} packages in the superblock, {tpk} in the TOC')
@@ -169,7 +175,7 @@ class Nup:
             if kind >= 5: raise Error(f'{path}: package {i} has unknown kind {kind}')
             if pflags & ~1: raise Error(f'{path}: package {i} has unknown flags {pflags:#x}')
             if root >= nd or any(d != NONE and d >= nd for d in (exe, rom)): raise Error(f'{path}: package {i} names a directory out of range')
-            if moff and (moff < toc_off + toc_size or moff + msize > fsize): raise Error(f'{path}: package {i} meta block out of bounds')
+            if moff and (moff < (blob if trailing_toc else toc_off + toc_size) or moff + msize > fsize): raise Error(f'{path}: package {i} meta block out of bounds')
             self.packages.append(Package(i, tid, root, exe, rom, ver, kind, pflags))
         own = min((p.title_id & 0xF for p in self.packages if p.kind in (BASE, UPDATE)), default=0)   # PEANUTS: the file's own program (Package.program)
         for p in self.packages: p.own = own
@@ -200,7 +206,7 @@ class Nup:
         for i in range(self.nf):
             no, nl, size, off, stored, _, codec, cflags, r1, _ = FILE.unpack_from(self.toc, self.o_file + FILE.size * i)
             if not self._name_ok(no, nl): raise Error(f'{self.path}: file {i} name out of bounds')
-            if codec not in (RAW, ZSTD): raise Error(f'{self.path}: file {self.name(self.nd + i)!r} has unknown codec {codec}')
+            if codec not in (RAW, ZSTD, LZ4B): raise Error(f'{self.path}: file {self.name(self.nd + i)!r} has unknown codec {codec}')
             if cflags: raise Error(f'{self.path}: file {self.name(self.nd + i)!r} has unknown codec flags {cflags:#x}')
             if not size:
                 if stored or codec: raise Error(f'{self.path}: empty file {i} with an extent')
@@ -351,6 +357,7 @@ class Nup:
         if self.is_dir(k): raise IsADirectoryError(errno.EISDIR, 'is a directory', self.path)
         size, off, stored, _, codec = self.record(k)
         if codec == RAW or not size: return _Raw(self.path, off, size, regions)
+        if codec == LZ4B: return _Lz4b(self.path, off, stored, size, regions)
         return _Zstd(self.path, off, stored, size, regions)
 
     def read(self, k):
@@ -456,7 +463,7 @@ class _Zstd(io.RawIOBase):
             if self.data is None: self._load()
             assert self.data is not None   # PEANUTS(upstream-candidate): _load fills data or raises.
             data = self.data[self.pos:]; self.pos = max(self.pos, self.length); return bytes(data)
-        return super().readall()
+        return _rest(self)
     def fileno(self):
         if self.tmp is None:
             tmp = tempfile.TemporaryFile(dir=os.environ.get('DM_TEMP') or None)
@@ -477,6 +484,84 @@ class _Zstd(io.RawIOBase):
                 self.tmp.close()
             self.data = self.head = None
         super().close()
+
+
+class _Lz4b(io.RawIOBase):
+    """A codec 2 file: "LZ4B", u32 log2 block size, u64 block count n, n + 1 u64 offsets from the container's start (the last its end). Block k holds
+    min(block size, size - k * block size) bytes; one stored at exactly that length is raw, else one LZ4 block (lz4.block). Read block by block, so a seek is
+    cheap and a read fills the whole buffer it is given, through one descriptor. fileno() writes the content to an unlinked temporary file, like _Zstd"""
+    def __init__(self, path, start, stored, size, regions=None):
+        self.path, self.start, self.stored, self.length, self.regions = path, start, stored, size, regions
+        self.pos, self.tmp, self.cache = 0, None, (-1, b'')
+        self.raw = _Raw(path, start, stored)
+        try:
+            h = self._at(0, min(stored, 16))
+            if len(h) < 16 or h[:4] != b'LZ4B': raise Error(f'{path}: LZ4B extent at {start:#x} does not start with LZ4B')
+            lg, nb = struct.unpack_from('<IQ', h, 4)
+            if not 10 <= lg <= 24 or nb != (size + (1 << lg) - 1) >> lg or 16 + 8 * (nb + 1) > stored: raise Error(f'{path}: bad LZ4B header at {start:#x}')
+            self.bs, t = 1 << lg, self._at(16, 8 * (nb + 1))
+            if len(t) != 8 * (nb + 1): raise Error(f'{path}: LZ4B block table at {start:#x} cut off')
+            self.offs = struct.unpack(f'<{nb + 1}Q', t)
+        except BaseException: self.raw.close(); raise
+    def _at(self, off, n): return pread(self.raw.fd, n, self.start + off)
+    def readable(self): return True
+    def seekable(self): return True
+    def tell(self): return self.pos
+    def seek(self, offset, whence=0):
+        pos = offset + (self.pos if whence == 1 else self.length if whence == 2 else 0)
+        if whence not in (0, 1, 2) or pos < 0: raise ValueError('invalid seek')
+        self.pos = pos; return pos
+    def _block(self, k):
+        if self.cache[0] == k: return self.cache[1]
+        a, e = self.offs[k], self.offs[k + 1]
+        want = min(self.bs, self.length - k * self.bs)
+        if e < a or e > self.stored: raise Error(f'{self.path}: LZ4B block {k} at {self.start:#x} outside its extent')
+        c = self._at(a, e - a)
+        if len(c) != e - a: raise Error(f'{self.path}: LZ4B block {k} at {self.start:#x} cut off')
+        if len(c) != want:
+            import lz4.block
+            try: c = lz4.block.decompress(c, uncompressed_size=want)
+            except lz4.block.LZ4BlockError as x:
+                raise Error(f'{self.path}: LZ4B block {k} at {self.start:#x} does not decode ({x}): the .nup is damaged, copy it again or make it again') from None
+        if len(c) != want: raise Error(f'{self.path}: LZ4B block {k} at {self.start:#x} gives {len(c)} bytes, not {want}')
+        self.cache = (k, c); return c
+    def readinto(self, buffer):
+        want = min(len(buffer), max(0, self.length - self.pos))
+        if not want: return 0
+        if self.tmp is not None:
+            data = pread(self.tmp.fileno(), want, self.pos); buffer[:len(data)] = data; self.pos += len(data)
+            return len(data)
+        out, n = memoryview(buffer), 0
+        while n < want:   # every block the buffer takes
+            k, o = divmod(self.pos, self.bs)
+            b = memoryview(self._block(k))[o:o + want - n]
+            out[n:n + len(b)] = b; n += len(b); self.pos += len(b)
+        return n
+    def readall(self): return _rest(self)
+    def fileno(self):
+        if self.tmp is None:
+            tmp = tempfile.TemporaryFile(dir=os.environ.get('DM_TEMP') or None)
+            try:
+                for k in range(len(self.offs) - 1): tmp.write(self._block(k))
+                tmp.flush()
+            except BaseException: tmp.close(); raise   # no room for it: the space is given back
+            self.tmp, self.cache = tmp, (-1, b'')
+            if self.regions is not None: self.regions[tmp.fileno()] = (0, self.length)
+        return self.tmp.fileno()
+    def close(self):
+        if not self.closed:
+            if self.tmp is not None:
+                if self.regions is not None: self.regions.pop(self.tmp.fileno(), None)
+                self.tmp.close()
+            self.raw.close(); self.cache = (-1, b'')
+        super().close()
+
+
+def _rest(f):
+    """What is left of a compressed stream, held once in memory while it is read (RawIOBase.readall keeps every piece and then joins them: twice the file)"""
+    out = io.BytesIO()
+    while b := f.read(1 << 20): out.write(b)
+    return out.getvalue()
 
 
 @functools.lru_cache(maxsize=8)

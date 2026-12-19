@@ -762,8 +762,10 @@ final class Prefs {
         of(c).edit().putString(gameKey("mods_off", titleId), Mods.encodeOff(s)).commit();
     }
     static boolean cheatsGame(String titleId) { Profile p = Profile.of(titleId); return p != null && p.cheats; }
-    static boolean cheats(Context c, String titleId) { return cheatsGame(titleId) && of(c).getBoolean(gameKey("cheats", titleId), false); }
-    static void cheats(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("cheats", titleId), on).commit(); }
+    /** Whether a start hands the host the game's cheats: any game with a source that is on (CheatsBridge.wanted). Asking the profile's cheats rows here left every imported or
+     *  downloaded cheat out of the game while the page showed it as on (only two profiles have such rows) */
+    static boolean cheats(Context c, String titleId) { return CheatsBridge.wanted(c, titleId, of(c).getBoolean(gameKey("cheats", titleId), false)); }
+    static void cheats(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("cheats", titleId), on).commit(); CheatsBridge.app(c, titleId, on); }
     /** The cheats turned on in the in-game panel, by key (Cheats.Entry.key), kept per game and written into &lt;build&gt;.enabled before each start (Cheats.install) */
     static java.util.Set<String> cheatsOn(Context c, String titleId) { return Cheats.decodeOn(of(c).getString(gameKey("cheats_on", titleId), "")); }
     static void cheatsOn(Context c, String titleId, java.util.Set<String> on) { of(c).edit().putString(gameKey("cheats_on", titleId), Cheats.encodeOn(on)).commit(); }
@@ -789,7 +791,22 @@ final class Prefs {
     /** RAM saver Strong (a second switch beside RAM saver; the stored "ram_saver" stays a boolean, so old true = level 1): off 0, saver 1, strong 2. Strong includes the saver */
     static boolean ramSaverStrong(Context c, String titleId) { return of(c).getBoolean(gameKey("ram_saver_strong", titleId), false); }
     static void ramSaverStrong(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("ram_saver_strong", titleId), on).commit(); }
-    static int ramSaverLevel(Context c, String titleId) { return ramSaverStrong(c, titleId) ? 2 : ramSaver(c, titleId) ? 1 : 0; }
+    static int ramSaverLevel(Context c, String titleId) {
+        SharedPreferences p = of(c);
+        if (!p.contains(gameKey("ram_saver", titleId)) && !p.contains(gameKey("ram_saver_strong", titleId))) return ramSaverDefault(c, titleId);
+        return ramSaverStrong(c, titleId) ? 2 : ramSaver(c, titleId) ? 1 : 0;
+    }
+    /** 350, from Asterwake 1.1 (Prefs.ramSaverDefault, its profile key ram_saver): a title on this list starts with RAM saver Strong on devices of 9 GB or less and
+     *  On up to 12 GB, until the player picks a level. Ocarina of Time: Android closed it a few minutes in on 12 GB devices without it */
+    static final java.util.Set<String> RAM_SAVER_TITLES = new java.util.HashSet<>(java.util.Arrays.asList("0400486024DEC000"));
+    static int ramSaverDefault(Context c, String titleId) {
+        if (titleId == null || !RAM_SAVER_TITLES.contains(titleId.toUpperCase(java.util.Locale.ROOT))) return 0;
+        android.app.ActivityManager am = (android.app.ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
+        if (am == null) return 0;
+        android.app.ActivityManager.MemoryInfo m = new android.app.ActivityManager.MemoryInfo();
+        am.getMemoryInfo(m);
+        return m.totalMem <= (9L << 30) ? 2 : m.totalMem <= (12L << 30) ? 1 : 0;
+    }
     /** Game settings › Classic render passes (DM_VK_CLASSIC_RP): VkRenderPasses with imageless framebuffers instead of dynamic rendering. Off by default (a GPU loss on Adreno 830 with Turnip, open) */
     static boolean classicPasses(Context c, String titleId) { return of(c).getBoolean(gameKey("vk_classic_rp", titleId), false); }
     static void classicPasses(Context c, String titleId, boolean on) { of(c).edit().putBoolean(gameKey("vk_classic_rp", titleId), on).commit(); }
@@ -834,8 +851,17 @@ final class Prefs {
     static boolean autoShaderUpdate(Context c) { return of(c).getBoolean("auto_shader_update", true); }
     static void autoShaderUpdate(Context c, boolean on) { of(c).edit().putBoolean("auto_shader_update", on).commit(); }
 
-    /** Game language (Game settings): a console language code (GameLanguage.CODES) passed as DM_LANG, null for the phone's language (the default) */
-    static String gameLang(Context c, String titleId) { return of(c).getString(gameKey("lang", titleId), null); }
+    // PEANUTS(upstream-candidate): global console language fallback in Settings > System
+    /** Global console language (Settings › System): a console language code (GameLanguage.CODES), null for the phone's language */
+    static String consoleLang(Context c) { return of(c).getString("lang", null); }
+    static void consoleLang(Context c, String code) { put(c, "lang", code); }
+
+    /** Game language (Game settings): per-game override (GameLanguage.CODES), falling back to global console language */
+    static String ownGameLang(Context c, String titleId) { return of(c).getString(gameKey("lang", titleId), null); }
+    static String gameLang(Context c, String titleId) {
+        String own = ownGameLang(c, titleId);
+        return own != null ? own : consoleLang(c);
+    }
     static void gameLang(Context c, String titleId, String code) { put(c, gameKey("lang", titleId), code); }
 
     /** The optional shader update's row (GameSettings) was dismissed for this game at this shader library version (dev.nxnative.android.Chains.VK()): it comes back with the next version */

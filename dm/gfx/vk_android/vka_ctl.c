@@ -93,6 +93,11 @@ double vka_env_slow(vka_envc *c, const char *key, double def) {
 
 
 void dm_gfx_ctl_env(const char *key, const char *val) {   // the control thread
+    // Only the launcher checks DSP readiness. Live control must never start an unapproved session.
+    if (!strcmp(key, "DM_VK_FSR4_NPU") || !strcmp(key, "DM_LSFG_NPU") || !strcmp(key, "DM_FG_ENGINE")) {
+        VLOG("ctl: %s requires an accelerator check at game start", key);
+        return;
+    }
     if (!*key || strlen(key) >= sizeof g_pend[0].key || strlen(val) >= sizeof g_pend[0].val) { VLOG("ctl: env %s: key or value too long", key); return; }
     if (!strncmp(key, "DM_VK_", 6) && sw_find(key) < 0) VLOG("ctl: env %s: warning: no such switch (not in vka_switches.h): nothing reads it, a typo?", key);
     pthread_mutex_lock(&g_emu);
@@ -169,7 +174,7 @@ static void stats_line(uint64_t f) {
          (b->bar - a->bar) / k, (b->ops - a->ops) / k, (b->subs - a->subs) / k, (b->rec_ns - a->rec_ns) / 1e6 / k, ng ? gpu / ng : -1.0, ng, placed / 1e6, peak / 1e6, img / 1e6, img_n, img_gw / 1e6, (img - img_gw) / 1e6, sn ? sw : " none");
     { char ab[400]; vka_tex_alias_stats(ab, sizeof ab); VLOG("ctl: %s", ab); }
     { char cb[700]; vka_tex_cache_stats(cb, sizeof cb); VLOG("ctl: %s", cb); }
-    { char im[600]; vka_imem_stats(im, sizeof im); VLOG("ctl: %s", im); }
+    { char im[900]; vka_imem_stats(im, sizeof im); VLOG("ctl: %s", im); }
     { char bs[1000]; vka_tex_big_stats(bs, sizeof bs); if (bs[0]) VLOG("ctl: %s", bs); }
     { char ss[300]; vka_tex_soft_stats(ss, sizeof ss); VLOG("ctl: %s", ss); }
     vka_tex_kind_log();

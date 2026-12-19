@@ -16,6 +16,10 @@ JAVA = [*(APP / 'main/java').rglob('*.java'), *(APP / 'ondevice/java').rglob('*.
 RES = APP / 'main/res'
 
 
+def qualifier(tag):
+    return 'in' if tag == 'id' else tag.replace('-', '-r')
+
+
 def english_text():
     return re.sub(r'<!--.*?-->', '', (RES / 'values/strings.xml').read_text(encoding='utf-8'), flags=re.S)
 
@@ -43,7 +47,7 @@ class Resources(unittest.TestCase):
         lst = set(re.findall(r'new Lang\("([^"]+)"', (APP / 'main/java/dev/nxnative/android/Languages.java').read_text(encoding='utf-8')))
         self.assertEqual(cfg, lst)
         for tag in lst - {'en'}:
-            folder = 'values-' + tag.replace('-', '-r')
+            folder = 'values-' + qualifier(tag)
             self.assertTrue((RES / folder / 'strings.xml').is_file(), folder)
             self.assertIn('machine translated, unreviewed', (RES / folder / 'strings.xml').read_text(encoding='utf-8'))
             self.assertIn('name="lang_' + tag.lower().replace('-', '_') + '"', (RES / 'values/languages.xml').read_text(encoding='utf-8'))
@@ -83,7 +87,7 @@ class Words(unittest.TestCase):
 class Picker(unittest.TestCase):
     def test_quantities_known_for_every_language(self):
         for tag in re.findall(r'new Lang\("([^"]+)"', (APP / 'main/java/dev/nxnative/android/Languages.java').read_text(encoding='utf-8')):
-            self.assertIn(tag.replace('-', '-r') if tag != 'en' else 'en', X.QUANTITIES)
+            self.assertIn(qualifier(tag), X.QUANTITIES)
 
 
 if __name__ == '__main__':

@@ -711,7 +711,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     private void fpsTick() {
         dev.peanuts.launch.PlayTime.tick(this, titleId(), started && resumedNow && !stopped && !paused && prewarmCover == null);   // PEANUTS: total play time (only while the game runs, not behind "Preparing shaders")
         // PEANUTS: Stable 30 uses a window-local 60 Hz mode; requested FG and the running cap are authoritative.
-        if (started && resumedNow && !stopped && !paused) runningDisplayMode.update(this, Native.fpsCapStatus(), Native.frameGenEnabled());
+        if (started && resumedNow && !stopped && !paused) runningDisplayMode.update(this, Native.fpsCapStatus(), Native.frameGenEnabled(), Lsfg.target(this), Lsfg.multiplier(this));
         else runningDisplayMode.clear(this);
         if (stopped || paused) { ui.postDelayed(this::fpsTick, 2000); return; }   // nothing to show: no readings (thermal, battery, the host's counters) while suspended
         if (++displayTicks % 20 == 0) { String dl = GameDisplay.observe(this, titleId()); if (dl != null) Native.note(dl); }   // EVOLVED: 273 — what the game drew, every 10 s (measured labels, [RED] when not as asked)
@@ -744,7 +744,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         if (testSave == null && chosen == null) { String why = AppStorage.saveFolderProblem(this, id); if (why != null) throw new IOException(why + " " + DefaultSaves.NOT_STARTED); }
         File dir = testSave != null ? new File(testSave) : chosen != null ? new File(chosen) : defaultSave(game, id);
         // A picked save folder that is gone is never made again here: that would start a new empty save in its place (the launcher asks: the app's save, or pick it again)
-        if (testSave == null && chosen != null && !dir.isDirectory()) throw new IOException(GameFile.saveGoneText(dir.getName()));
+        if (testSave == null && chosen != null && !dir.isDirectory()) throw new IOException(Tx.s(R.string.ui_missing_save_folder, dir.getName()));
         // The save's lock first (kept while the game runs), then a restore (Restore saves…) or swap stopped part way is finished (SaveStore's journal, the host's
         // rules); one that cannot be finished stops the start: never a half save
         holdLock(dir);
@@ -821,6 +821,35 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
 
     private static boolean isEmpty(File d) { String[] l = d.list(); return l == null || l.length == 0; }
 
+    // PEANUTS begin: the save backed up before the first start of another app version, pack or save folder (issue #514: SaveStore.beforeNewBuild), under the save's
+    // lock (saveDir took it) and before the host has the save. Where Back up saves puts its copies (the shared save-backups/<id>, else the app's own when backups
+    // go out as a .zip: SaveUi.target), so Restore saves lists it. A test run's own save, and a save whose commit the host finishes at mount, get none. A backup
+    // that cannot be made stops no start: a toast says so, and the next start tries again
+    private void beforeNewBuild(File save, File game, String id, String saveId, File packDir) throws IOException {
+        if (testSave != null || "recovering".equals(saveHow)) return;
+        if (!dev.peanuts.settings.ModsSection.codeModsOn(this, id, game, packDir)) return;   // games with code mods only (owner 2026-11-26)
+        File shared = Prefs.backupsDir(game, saveId), appRoot = AppStorage.root(this);
+        File backups = SaveZip.export(shared, appRoot, (Build.VERSION.SDK_INT < 30 || android.os.Environment.isExternalStorageManager()) && SaveZip.writable(shared)) ? SaveZip.appBackups(appRoot, saveId) : shared;
+        String start = BuildConfig.VERSION_NAME + " " + BuildConfig.NX_COMMIT + "\t" + packDir.getAbsolutePath() + "\t" + save.getAbsolutePath();
+        String note;
+        try {
+            List<SaveStore.Backup> made = SaveStore.beforeNewBuild(save, new ArrayList<>(UserSaveDirs.others(save).values()), backups,
+                    new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date()), new File(getFilesDir(), "save-starts/" + saveId + ".txt"), start);
+            if (made.isEmpty()) return;
+            note = "backed up before the first start of this build: " + made.get(0).dir + (made.size() > 1 ? " and " + (made.size() - 1) + " more" : "");
+        } catch (IOException | RuntimeException e) {
+            String why = e.getMessage() != null ? e.getMessage() : e.toString();
+            // the game's own pack while code mods are on (Play without mods): the start #514 lost saves to, so it does not go on without the copy (start's catch: fail)
+            if (!dev.peanuts.build.ModdedBuild.isVariantPack(packDir))
+                throw new IOException("Your save could not be backed up (" + why + "), so the game does not start without its code mods: it could write over the save you made with them. "
+                        + "Back up saves on the game's Saves tab, or wait for the build with mods.");
+            note = "not backed up before the first start after an update or a pack change (" + why + ")";
+            Toast.makeText(this, Tx.s(R.string.save_backup_failed, why), Toast.LENGTH_LONG).show();
+        }
+        saveNote = saveNote == null ? note : saveNote + "; " + note;
+    }
+    // PEANUTS end
+
     private static void copyTree(File from, File to) throws IOException {
         if (from.isDirectory()) {
             if (!to.isDirectory() && !to.mkdirs()) throw new IOException("cannot create " + to);
@@ -839,6 +868,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             + " DM_VK_PRESENT_GRID DM_VK_PACE_PANEL DM_VK_FSR DM_VK_FSR_SHARP DM_VK_PRESENT_SGSR DM_VK_PRESENT_NEAREST DM_VK_NDSR DM_VK_NDSR_SHARP DM_VK_LOW_RAM DM_VK_BC_DECODE"
             + " DM_ASPECT_PLAN DM_PRESENT_INTERVAL DM_PRESENT_HZ DM_VSYNC_HZ DM_FPS_TARGET DM_FPS_LIMIT DM_FPS_DECOUPLE DM_FPS_HOLD60 DM_FPSLOCKER DM_PATCH_VARIANT DM_PAD_MAP DM_VK_STRETCH").split(" ")));
     private final List<String> unknownNotes = new ArrayList<>();
+    /** Those of unknownNotes that go to the log alone: a switch env.txt keeps from another build, which would otherwise be shown at every start */
+    private final java.util.Set<String> logOnlyNotes = new java.util.HashSet<>();
     private final List<String> quietNotes = new ArrayList<>();   // PEANUTS: start lines for the log only, no toast (a default frame rate's missing variant)
     private List<String> advNotes = new ArrayList<>();   // the [adv] log lines: every override in effect and where it came from (AdvancedSettings.notes)
     private String shapeNote;   // Aspect ratio › Screen shape: the window it read and the shape passed, for the log
@@ -899,6 +930,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         // mode that give that size (graphics_scale rows), as its profile says (Profile.resolutionEnv); nothing for a game with neither
         Profile prof = Profile.of(id);
         // (EVOLVED: 274 §4 — Console mode and Resolution scale come from GameDisplay.env for every game, Switch 1 included: Peanuts' ScreenMode / ResScale lines are not added)
+        EldenSettings.env(this, id, env);
         if (prof != null) env.addAll(prof.resolutionEnv(Prefs.startWindow(this, id)));   // a Resolution preset's window, else Game resolution's (Prefs.startWindow, ResPresets)
         // 328: a guest Vulkan game (Hades): the host passes its Vulkan to the phone's driver only with DM_GUEST_VULKAN=<title ID> (vka_guest.c), as Peanuts' launcher did;
         // only for the profile's main build (PN_BUILD_ID, when known)
@@ -941,6 +973,11 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         // PEANUTS: DM_VK_TU_FLUSHALL=1 (a game option) is TU_DEBUG=flushall, added here with the option's line: Turnip reads TU_DEBUG once, at the process's first Vulkan
         // device (the readiness check's), so a setenv in the host comes too late; a TU_DEBUG line of env.txt or the game's settings comes later and wins
         if (env.contains("DM_VK_TU_FLUSHALL=1")) env.add("TU_DEBUG=flushall");
+        // PEANUTS: DM_VK_IR3_NOPREAMBLE=1 (a game option) is IR3_SHADER_DEBUG=nopreamble for the same reason: Turnip's shader compiler reads it once, at its first device
+        if (env.contains("DM_VK_IR3_NOPREAMBLE=1")) env.add("IR3_SHADER_DEBUG=nopreamble");
+        // PEANUTS: DM_VK_BAR_SPLIT=1 (a game option; an option can only say 1) is DM_VK_BAR_KEEP=0: the replay ends the draw pass at every game barrier. A DM_VK_BAR_KEEP
+        // line of env.txt or the game's settings comes later and wins
+        if (env.contains("DM_VK_BAR_SPLIT=1")) env.add("DM_VK_BAR_KEEP=0");
         Lsfg.env(this, env, titleId());   // frame generation: the user's Lossless.dll and the game's settings (its own, else Settings')
         ExperimentalOpts.env(this, id, env);   // EVOLVED: 273 — the game page's Otimizações experimentais
         GameUpscaler.env(this, id, env);   // the Upscaler (Game settings, the in-game panel): the game's own upscaler and the present's scaling
@@ -1012,7 +1049,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
         // clock policy (vka_perf.c: the per-thread ADPF session and the busy wait follow it unless their own switches are set)
         { String pr = Prefs.of(this).getString(Prefs.gameKey(GameDisplay.K_PROFILE, id), null); if (pr != null) env.add("DM_VK_PRESET=" + pr); }
         int ramLevel = Prefs.ramSaverLevel(this, id);   // 0 off, 1 RAM saver, 2 Strong (the host reads DM_VK_RAM_SAVER=2 for the finest two texture levels left out, a sixth of RAM for the texture cache, one background compile at a time)
-        if (ramLevel > 0) env.add("DM_VK_RAM_SAVER=1");   // 341: Asterwake's one RAM saver (70% of MemTotal for the process)
+        if (ramLevel > 0) env.add("DM_VK_RAM_SAVER=" + (id != null && id.startsWith("04") ? ramLevel : 1));   // 350: the Switch 2 engine (Asterwake 1.3) has Strong as level 2 (smaller upload batches, more freed between loads); the Switch 1 engine keeps its one level
         if (Prefs.of(this).getBoolean(Prefs.gameKey("predict_pipelines", id), false)) env.add("DM_VK_PREDICT=1");
         { int td = Prefs.of(this).getInt(Prefs.gameKey("tex_detail", id), -1);   // 341: Texture detail (Full / Softer / Softest; unset: the profile's tex_soft)
           if (td == 0) env.add("DM_VK_TEX_SOFT=0"); else if (td > 0) { env.add("DM_VK_TEX_SOFT=1"); env.add("DM_VK_TEX_SOFT_LEVELS=" + (td >= 2 ? 2 : 1)); } }   // 341: Predict unseen pipelines (Asterwake; the Zelda presets turn it on)   // Game settings › RAM saver: texture pools in a file in TMPDIR, the cache folder (vka_mem.c "File-backed pools"); lines of env.txt or the game's own come later and win
@@ -1277,8 +1314,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     List<Cheats.Entry> cheats() { return cheatList; }
 
     private void cheatsEnv(String id, Pack pack, File packDir, List<String> env) {
-        boolean has = Prefs.cheatsGame(id), on = Prefs.cheats(this, id);
-        if (!has || !on) return;
+        if (!Prefs.cheats(this, id)) return;   // any game with cheats that are on, not only a profile with cheats rows
         java.util.Set<String> builds = Cheats.builds16(String.join(" ", pack.builds));
         String build = builds.isEmpty() ? null : builds.iterator().next();
         if (build == null) { unknownNotes.add("[nxlaunch] Cheats: the pack names no main build; this start runs without cheats"); return; }
@@ -1333,7 +1369,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             // its temp, logs and host are its own. So every start of it (the card's edition switch, a frontend, a shortcut) plays the same save
             String saveId = pack.application.isEmpty() ? id : pack.application;
             File save = dev.peanuts.build.ShaderCapture.save(this);   // PEANUTS: a preparation boot never opens the player's save
-            if (save == null) save = saveDir(files, game, saveId);   // PEANUTS
+            if (save == null) { save = saveDir(files, game, saveId); beforeNewBuild(save, game, id, saveId, packDir); }   // PEANUTS: beforeNewBuild (#514)
             File temp = mkdirs(new File(files, "temp/" + id)), root = mkdirs(new File(files, "root"));   // PEANUTS: save is chosen above
             // The DLC links live in internal app storage: the external files folder is shared storage (FUSE), which refuses symbolic links (errno not yet confirmed on a phone; a refused link is now a [RED] line), so
             // every link failed there and no game saw its DLC (docs/reference/packing.md "DLC links in shared storage"). Their targets stay where they are
@@ -1391,7 +1427,8 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             env.addAll(dev.peanuts.build.GameEnv.own(this, true));   // the Miis, the users' pictures, the firmware's fonts and MiiModel (OwnEnv); a line of the player's comes later and wins
             String gpuNote = settingsEnv(id, pack, env);   // PEANUTS: pass the pack build for FPSLocker selection
             cheatsMerged = false;   // PEANUTS: decided anew at each start (this screen's object may start a game again)
-            cheatMods = dev.peanuts.mods.ModRuntime.cheatsDirs(game.isDirectory() ? game : game.getParentFile(), id, packDir);   // PEANUTS: for cheatsEnv (ModCheats)
+            File modHome = dev.peanuts.build.NspDirect.gameHome(game);   // PEANUTS: mods beside direct/, .nup, or inside folder dump (the folder the Mods page installs into)
+            cheatMods = dev.peanuts.mods.ModRuntime.cheatsDirs(modHome, id, packDir);   // PEANUTS: for cheatsEnv (ModCheats)
             cheatsEnv(id, pack, packDir, env);
             // The 3D scene (Game settings › Resolution, ResPresets; Advanced › 3D scene, SceneRes): the chosen RomFS overlay in the pack, made by the pack step from the player's files,
             // or the chosen game arguments (scene_arg); a DM_ROMFS_OVERLAY or DM_GAME_ARGS_ADD line of the user's comes later and wins
@@ -1430,11 +1467,35 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
                 if (dn != null) sceneNote = dn;   // (logged with the start's other notes)
             }
             Mods.addTo(env, ModsUi.overlay(this, id));   // the player's mods (Game settings › Mods), after the Resolution choice's overlay; a DM_ROMFS_OVERLAY line of the user's comes later and wins
+            // PEANUTS: the mods of the game's Mods & Cheats page (ModRuntime), ahead of every overlay in force so far (the first root that has a file wins). Only their
+            // cheats reached the game before: an installed translation or texture mod showed as On and changed nothing
+            List<File> modRomfs = dev.peanuts.mods.ModRuntime.romfsDirs(modHome, id, packDir);
+            if (!modRomfs.isEmpty()) {
+                String chain = null;
+                for (String kv : env) if (kv.startsWith(SceneRes.ENV + "=")) chain = kv.substring(SceneRes.ENV.length() + 1);
+                StringBuilder b = new StringBuilder();
+                for (File d : modRomfs) b.append(b.length() > 0 ? ":" : "").append(d.getPath());
+                env.add(SceneRes.ENV + "=" + b + (chain != null && !chain.isEmpty() ? ":" + chain : ""));
+                env.add("DM_ROMFS_MODS=" + b);   // a Switch 2 Edition's indexed RomFS mounts (hle_fs.c h_fs_MountRomIdx): the mods alone
+                quietNotes.add("[nxlaunch] mods: files of " + modRomfs.size() + " from " + dev.peanuts.mods.ModRuntime.modsRoot(modHome));
+            }
+            if (Chains.s1(id)) {   // what the Switch 1 host alone reads: the mods' own shaders (vka_shader.c) and the SD card (hle_fs.c)
+                String modShaders = dev.peanuts.mods.ModRuntime.shadersEnv(modHome, id, packDir, Chains.VK(id));
+                if (modShaders != null) env.add(modShaders);
+                env.addAll(dev.peanuts.mods.ModRuntime.sdcardEnv(modHome, id, packDir));
+            }
+            env.addAll(dev.peanuts.mods.ModRuntime.addOnOverlayEnv(modHome, id, packDir));
+            String modCheats = dev.peanuts.mods.ModRuntime.cheatsEnv(this, modHome, id, packDir);
+            if (modCheats != null && !cheatsMerged) env.add(modCheats);   // not beside upstream's own DM_CHEATS, which holds the mods' cheats then (cheatsEnv, ModCheats)
             File fpsRomfs = fpsVariantAtStart == null || pack == null ? null : pack.variantRomfs(fpsVariantAtStart);   // 297 S7 (Peanuts 0.1.11): the FPS variant's game data first, its code needs it
             if (fpsRomfs != null) {
                 String chain = null;
                 for (String kv : env) if (kv.startsWith(SceneRes.ENV + "=")) chain = kv.substring(SceneRes.ENV.length() + 1);
-                env.add(SceneRes.ENV + "=" + fpsRomfs.getPath() + (chain != null && !chain.isEmpty() ? ":" + chain : ""));
+                // PEANUTS: the mods' copies of the variant's files, merged into the variant's (VariantMerge), ahead of it: else the variant's copy hid the mod's whole file
+                dev.peanuts.mods.VariantMerge.Result merged = dev.peanuts.mods.VariantMerge.merge(fpsRomfs, pack.variantOriginals(fpsVariantAtStart), modRomfs,
+                        new File(getFilesDir(), "mods_stage/" + id.toUpperCase(Locale.ROOT) + "/variant-romfs"), fpsVariantAtStart);
+                for (String n : merged.notes) if (!quietNotes.contains(n)) quietNotes.add(n);
+                env.add(SceneRes.ENV + "=" + (merged.root != null ? merged.root.getPath() + ":" : "") + fpsRomfs.getPath() + (chain != null && !chain.isEmpty() ? ":" + chain : ""));
             }
             // BUILD-A item 9: the old "[nxlaunch] resolution <choice>: window WxH, scene S" line is gone: it named the Resolution presets' choice even when the game's own preset
             // (GameDisplay, the sceneNote above) set another resolution, so the log contradicted itself
@@ -1449,7 +1510,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             dev.peanuts.build.ShaderCapture.environment(this, env);   // PEANUTS: isolated silent capture, after user overrides
             // EVOLVED: 276 item 7 — DM_MII_DB is the Switch 1 host's (hle_mii.c): a Switch 2 game's start never passes it, from any source (env.txt, the game's lines, env-<id>.txt)
             if (!id.startsWith("01")) env.removeIf(s -> s.startsWith("DM_MII_DB="));
-            for (String k : Readiness.unknownSwitches(user, KNOWN_SWITCHES)) if (!k.startsWith("DM_MII_")) unknownNotes.add(Readiness.unknownLine(k, switchFrom(k, files, id), KNOWN_SWITCHES));   // 317: the Switch 1 host's Mii keys are known to it (no notice at every start)
+            for (String k : Readiness.unknownSwitches(user, KNOWN_SWITCHES)) if (!k.startsWith("DM_MII_")) { String n = Readiness.unknownLine(k, switchFrom(k, files, id), KNOWN_SWITCHES); unknownNotes.add(n); logOnlyNotes.add(n); }   // 317: the Switch 1 host's Mii keys are known to it (no notice at every start)
             boolean stretch = false;
             String testCrash = null;
             int picSize = PictureFit.SIZE_MAX;
@@ -1508,7 +1569,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
             if (readinessEnv > 0) Native.note("[nxlaunch] readiness check: ran with the game's " + readinessEnv + " environment lines (all but the paths), set before the GPU driver's first device");
             for (String n : unknownNotes) Native.note(n);
             for (String n : quietNotes) Native.note(n);   // PEANUTS
-            if (!unknownNotes.isEmpty()) android.widget.Toast.makeText(this, unknownNotes.get(0).replace("[RED] ", ""), android.widget.Toast.LENGTH_LONG).show();
+            for (String n : unknownNotes) if (!logOnlyNotes.contains(n)) { android.widget.Toast.makeText(this, n.replace("[RED] ", ""), android.widget.Toast.LENGTH_LONG).show(); break; }
             if (!refused.isEmpty()) {
                 String msg = "not taken: " + String.join(", ", refused) + ": the launcher sets the game's paths (DM_SAVE, DM_ROMFS, DM_TEMP, DM_ROOT, DM_AOC_DIR, DM_VK_LAYER_DIR, HOME)"
                         + (testApp() ? "; DM_SAVE is taken from env-<title ID>.txt only" : "");
@@ -1984,7 +2045,7 @@ public final class GameActivity extends Activity implements SurfaceHolder.Callba
     }
     // PEANUTS end
 
-    private String titleId() { return String.valueOf(getIntent().getStringExtra("title_id")); }
+    String titleId() { return String.valueOf(getIntent().getStringExtra("title_id")); }
 
     /**
      * Once per install: how the in-game panel opens, now that it has no visible button (a pill at the right edge for 8 s, touches pass through it). Settings ›

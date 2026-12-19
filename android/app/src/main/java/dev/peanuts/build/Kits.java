@@ -46,6 +46,9 @@ import dev.nxnative.android.BuildConfig;
 public final class Kits {
     private Kits() {}
 
+    /** Where a kit keeps a game's folder (Peanuts 0.2.2.1 ModKits names its mod ports by it) */
+    static final String KIT_GAMES = "dm/games/";
+
     /** The kits' release: fixed links on github.com, no API call (the releases API allows 60 calls an hour per address without a token) */
     static final String BASE = "https://github.com/igawa6/peanuts-native/releases/download/kits/";
     /** Where a download may come from: github.com redirects release assets to its object storage */

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ELDEN RING's own settings (EldenSettings) and the join screen's Docked button (CtrlScreen) -->
+<resources>
+    <string name="er_output">Oyun çıkışı</string>
+    <string name="er_scene">3D sahne</string>
+    <string name="er_scene_dynamic">Dinamik (oyunun kendi ayarı)</string>
+    <string name="er_default">varsayılan</string>
+    <string name="er_next_start">Düşük değer GPU\'yu daha az yorar. Sonraki başlatmadan itibaren.</string>
+    <string name="er_fps60">Motor zamanlaması 60 fps</string>
+    <string name="er_fps60_on">Oyun 60 fps adımlarla ilerler. Sonraki başlatmadan itibaren.</string>
+    <string name="er_fps60_off">Oyun kendi 30 veya 40 fps sınırını korur.</string>
+    <string name="ctrl_dock">Dock moduna geç</string>
+    <string name="ctrl_dock_hint">Oyun kumandaları yeniden istedi: bazı oyunlar el modunda yalnızca bir oyuncu kabul eder. Dock moduna geçip OK\'e basın.</string>
+</resources>

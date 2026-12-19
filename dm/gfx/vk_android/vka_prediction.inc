@@ -11,7 +11,7 @@
 // runs (a first Skip waits for those compiling, a second one or DM_VK_PREDICT_STOP_MS does not, and one that returns later is discarded and its shader never predicted again
 // on this driver: pred_enter, prep_end, pred_one); one build of a shader at a time (hw_hold, <cache>.pred.busy); a failed one leaves no trace in a shared map (layout_get
 // with keep_fail 0, the shader table through vka_shader_trial); the store stays under DM_VK_PREDICT_MB on disk (default 1024) and VKPR_MAX entries, and starts again when
-// its header (driver, library, key layout) does not match or the driver's cache started empty. Predicted: derived mesh/task compute and plain graphics recipes. Not
+// the driver or key layout changes, the driver's cache starts empty or a different library has no carried cache. Predicted: derived mesh/task compute and plain graphics recipes. Not
 // predicted: base compute (covered by import), instanced, native mesh, geometry, retyped-texture and
 // transform-feedback recipes, shaders on either .unfinished list, and anything with classic render passes (DM_VK_CLASSIC_RP). Those with a shader on the .heavy list
 // (a build of it took DM_VK_PREWARM_HEAVY_MS before) are planned last and built DM_VK_PREDICT_HEAVY at once (pred_heavy_take): they are the worst stalls in play, and a
@@ -92,14 +92,27 @@ static void pred_conf(int fresh) {
     g_pred_fresh = fresh; g_pred_on = 1;
 }
 static void pred_header(vkpr_progs_hdr *h) { vkpr_progs_header(h, DM_GAME_ID, dm_main_build()); }
-// The store at a start (pred_files_load): its index from the heads and recipes, the blobs left on disk. Another driver, library or key layout, a cache that started empty,
-// or no header: started again. A partial entry at the end (a run that ended while appending) and what follows it are cut off
+// The store at a start (pred_files_load): its index from the heads and recipes, the blobs left on disk.
+// A new library may inherit candidates from the exact cache pc_open_once carried. That stamp does not
+// cover prediction-only shaders. ps_make still checks the recipe and checksum and asks the driver for
+// the current modules and layout with FAIL_ON_PIPELINE_COMPILE_REQUIRED. A miss builds normally.
 static void ps_open(void) {
     vkps_hdr want, h; vkps_header(&want, V.props.pipelineCacheUUID, g_pc_lib);
     int fd = open(g_ps_path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     struct stat st; uint8_t rec[VKPS_RMAX]; uint32_t n = 0; uint64_t end = sizeof h;
     if (fd < 0 || fstat(fd, &st) || !(g_ps = calloc(VKPR_MAX, sizeof *g_ps)) || !(g_ps_slot = calloc(VKPR_SLOTS, sizeof *g_ps_slot))) { VRED("pipeline predictions: the store %s could not be opened (%s): none this run", g_ps_path, strerror(errno)); if (fd >= 0) close(fd); return; }
-    int same = !g_pred_fresh && pread(fd, &h, sizeof h, 0) == sizeof h && !memcmp(&h, &want, sizeof h);
+    int readable = !g_pred_fresh && pread(fd, &h, sizeof h, 0) == sizeof h;
+    int same = readable && !memcmp(&h, &want, sizeof h);
+    if (readable && !same && g_pc_carried_from && h.lib == g_pc_carried_from) {
+        h.lib = want.lib;
+        if (!memcmp(&h, &want, sizeof h)) {   // same format, driver UUID and key layout
+            if (pwrite(fd, &want, sizeof want, 0) != sizeof want) {
+                VRED("pipeline predictions: could not update the store header: none this run"); close(fd); return;
+            }
+            same = 1;
+            VLOGQ(pso, "pipeline predictions: kept the previous library's candidates with its driver cache");
+        }
+    }
     for (vkps_ent e; same && n < VKPR_MAX && pread(fd, &e, sizeof e, end) == sizeof e && e.rlen <= VKPS_RMAX && pread(fd, rec, e.rlen, end + sizeof e) == (ssize_t)e.rlen
                      && vkps_ent_ok(&e, rec, end, (uint64_t)st.st_size); end += sizeof e + e.rlen + e.blen) {
         pwrec r; memcpy(&r, rec, sizeof r);
@@ -445,6 +458,7 @@ static int pred_one(uint32_t i) {
     uint64_t key = r.key[0];
     if (unf_has(key) || pred_unf_has(key)) return pred_drop(PRED_WHY_LISTED);
     int heavy = compute ? heavy_has(key) : gate_heavy(sh[0], sh[1]);
+    g_gate_cs = compute;
     int cached = 0, tok = hw_enter(0, &cached);   // (a .heavy one too in an ordinary slot: pred_heavy_take below)
     if (cached || !hw_hold(tok, key)) { hw_leave(tok); return cached ? 0 : -1; }   // (over the maps' share: no compile, left for a later hold; none past a stop)
     while (!pred_busy_take(key)) {   // (another prediction builds it now)
@@ -455,7 +469,7 @@ static int pred_one(uint32_t i) {
         if (!pred_live()) { pred_busy_give(key, 0); hw_leave(tok); return -1; }
         usleep(50000);
     }
-    if (prep_low_memory(g_prep_floor ? mem_avail_mb() : 0) || !pred_enter()) {
+    if (pred_seconds_left(now_ns()) == 0 || prep_low_memory(g_prep_floor ? mem_avail_mb() : 0) || !pred_enter()) {
         pred_heavy_give(heavy); pred_busy_give(key, 0); hw_leave(tok); return -1;
     }
     VkPipelineCacheCreateInfo cci = {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
@@ -488,11 +502,12 @@ static int pred_one(uint32_t i) {
 // A prewarm thread past the recorded keys and the compute pass (pw_main). Only inside the boot hold: one here before the first submission decided on the hold waits for that decision
 static void pred_phase(void) {
     if (!g_pred_on || !hold_decided() || !pred_plan_once()) return;
+    pred_begin_window(now_ns());
     atomic_fetch_add(&g_pred_in, 1);
     uint64_t reserve = (uint64_t)VKA_ENV("DM_VK_PREWARM_MEM_MB", 2048);
     for (;;) {
         pause_point();
-        if (!pred_live() || atomic_load(&g_pred_next) >= g_pred_n) break;
+        if (!pred_live() || pred_seconds_left(now_ns()) == 0 || atomic_load(&g_pred_next) >= g_pred_n) break;
         uint64_t av = reserve || g_prep_floor ? mem_avail_mb() : 0;
         if (prep_low_memory(av) || (av && av < reserve)) break;
         uint32_t i = atomic_fetch_add(&g_pred_next, 1);

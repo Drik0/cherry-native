@@ -25,7 +25,7 @@ import dev.peanuts.ui.PUi;
 /**
  * Mods &amp; Cheats › Add (SPEC-mod-menu.md, Package B 2): a file (.zip or .txt) or a folder from this device, read off the UI thread
  * (CheatImport), then one dialog in the app's AlertDialog look: the cheats for the game's version ("Add cheats"), or why not (another version, another game, no
- * build named, nothing found). A pick with romfs or exefs folders is a mod: it goes to the mod import (ModsSection) on the page's Mods tab. Nothing is downloaded.
+ * build named, nothing found). A pick with romfs or exefs folders is a mod: it goes to the mod import (ModsSection) on the page's Mods tab. Download cheats (CheatFetch) and Download mods (ModFetch) are asked for by name.
  * The pickers' results come back through MainActivity.onActivityResult → dev.peanuts.ui.LibrarySettings.result → {@link #result}.
  */
 public final class CheatImportUi {
@@ -48,9 +48,200 @@ public final class CheatImportUi {
         PUi.Setting folder = new PUi.Setting(a, "", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_a_folder), Feel.row(v -> { d[0].dismiss(); pick(a, true); })).value(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_with_atmosph_re_eden_or_ryujinx)).chevron(a);
         Icons.tile((TextView) folder.view.getChildAt(0), "folder");
         PUi.add(box, folder.view, 4);
-        d[0] = PUi.sheet(a, "Add cheats or mods", box).setNegativeButton(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_cancel), null).create();
+        PUi.Setting web = new PUi.Setting(a, "", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cheat_dl), Feel.row(v -> { d[0].dismiss(); download(a); })).value(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.cheat_dl_note)).chevron(a);
+        Icons.tile((TextView) web.view.getChildAt(0), "list");
+        PUi.add(box, web.view, 4);
+        PUi.Setting mods = new PUi.Setting(a, "", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.mod_dl), Feel.row(v -> { d[0].dismiss(); downloadMod(a); })).value(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.mod_dl_note)).chevron(a);
+        Icons.tile((TextView) mods.view.getChildAt(0), "folder");
+        PUi.add(box, mods.view, 4);
+        d[0] = PUi.sheet(a, tx(R.string.mods_add_title), box).setNegativeButton(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_cancel), null).create();
         Feel.dialog(d[0]);
         d[0].show();
+    }
+
+    private static String tx(int id, Object... args) { return dev.nxnative.android.Tx.s(id, args); }
+
+    /** (350) Download cheats: CheatFetch reads the databases for the game; the files of the build the game was prepared from are added as a picked folder's would be.
+     *  None for that build: says so, with the versions there are cheats for (a cheat writes to fixed places, which are others in another build) */
+    private static void download(Activity a) {
+        CheatsPage.Game g = CheatsPage.shown();
+        if (g == null) { Toast.makeText(a, tx(R.string.ui_open_the_game_s_mods_cheats), Toast.LENGTH_LONG).show(); return; }
+        java.util.Set<String> builds = CheatsBridge.builds(g.titleId, g.packDir);
+        android.app.ProgressDialog wait = android.app.ProgressDialog.show(a, tx(R.string.cheat_dl), tx(R.string.cheat_dl_looking, g.name), true, false);
+        new Thread(() -> {
+            CheatFetch.Got got = CheatFetch.fetch(g.titleId, builds);
+            CheatImport.Found f = null; boolean bad = false;
+            try { if (!got.in.isEmpty()) f = CheatImport.read(got.in, got.paths, g.titleId, builds, tx(R.string.cheat_dl_source)); }
+            catch (RuntimeException e) { bad = true; android.util.Log.w("peanuts", "cheats: the download: " + e); }
+            CheatImport.Found ff = f; boolean fbad = bad;
+            a.runOnUiThread(() -> {
+                try { wait.dismiss(); } catch (RuntimeException ignored) { }
+                if (a.isFinishing() || a.isDestroyed()) return;
+                if (fbad) { message(a, tx(R.string.cheat_dl), tx(R.string.cheat_dl_unreadable)); return; }
+                if (got.offline) { message(a, tx(R.string.dl_offline), tx(R.string.dl_offline_note)); return; }
+                if (ff == null) { message(a, tx(R.string.cheat_dl_none), tx(g.titleId.startsWith("04") ? R.string.cheat_dl_none_s2 : R.string.cheat_dl_none_note)); return; }
+                String build = builds.isEmpty() ? null : builds.iterator().next();
+                if (build != null && ff.forGame.isEmpty() && !ff.otherVersion.isEmpty()) {
+                    String mine = CheatsBridge.version(g.titleId, build);
+                    List<String> theirs = new ArrayList<>();
+                    for (CheatImport.Hit h : ff.otherVersion) {
+                        String v = h.bid.length() < 16 ? null : CheatsBridge.version(g.titleId, h.bid.substring(0, 16)), w = v != null ? v : CheatsPage.shortBuild(h.bid);
+                        if (!theirs.contains(w)) theirs.add(w);
+                    }
+                    message(a, tx(R.string.cheat_dl_none), tx(R.string.cheat_dl_other, (mine == null ? "" : mine + ", ") + "build " + CheatsPage.shortBuild(build), String.join(", ", theirs)));
+                    return;
+                }
+                decide(a, g, ff, String.join(", ", got.sources), CheatSources.FROM_FILE, null, null, false);
+            });
+        }, "cherry-cheat-fetch").start();
+    }
+
+    // ---- Download mods (ModFetch: GameBanana) ----
+
+    private static void off(Activity a, CheatsPage.Game g, Runnable work, android.app.ProgressDialog wait, Runnable then) {
+        new Thread(() -> {
+            work.run();
+            a.runOnUiThread(() -> {
+                try { wait.dismiss(); } catch (RuntimeException ignored) { }
+                if (!a.isFinishing() && !a.isDestroyed()) then.run();
+            });
+        }, "cherry-mod-fetch").start();
+    }
+
+    private static android.app.ProgressDialog busy(Activity a, String text) { return android.app.ProgressDialog.show(a, tx(R.string.mod_dl), text, true, false); }
+
+    private static void downloadMod(Activity a) {
+        CheatsPage.Game g = CheatsPage.shown();
+        if (g == null) { Toast.makeText(a, tx(R.string.ui_open_the_game_s_mods_cheats), Toast.LENGTH_LONG).show(); return; }
+        mods(a, g, 0, 1, null, new ArrayList<>());
+    }
+
+    /** The list: page n of the game's mods joined to what the pages before gave; game 0: the game is looked up first */
+    private static void mods(Activity a, CheatsPage.Game g, long game, int n, String search, List<ModFetch.Mod> before) {
+        long[] id = {game}; ModFetch.Page[] got = {null}; int[] at = {n}; int[] code = {0};
+        off(a, g, () -> {
+            try {
+                if (id[0] == 0) {
+                    String name = CheatsBridge.name(g.titleId);
+                    id[0] = ModFetch.game(name != null ? name : g.name, g.titleId);
+                    if (id[0] == 0) id[0] = -1;
+                }
+                if (id[0] < 0) return;
+                for (int tries = 0; tries < 3; tries++) {   // a page with nothing for this game: the next ones, three in all
+                    got[0] = ModFetch.page(id[0], at[0], search, g.titleId);
+                    code[0] += got[0].code;
+                    if (!got[0].mods.isEmpty() || !got[0].more) break;
+                    if (tries < 2) at[0]++;
+                }
+            } catch (IOException | RuntimeException e) { got[0] = null; android.util.Log.w("peanuts", "mods: the list: " + e); }
+        }, busy(a, tx(R.string.mod_dl_looking, g.name)), () -> {
+            if (id[0] < 0) { message(a, tx(R.string.mod_dl_none), tx(R.string.mod_dl_no_game, g.name)); return; }
+            if (got[0] == null) { message(a, tx(R.string.dl_offline), tx(R.string.dl_offline_note)); return; }
+            List<ModFetch.Mod> all = new ArrayList<>(before);
+            all.addAll(got[0].mods);
+            boolean more = got[0].more;
+            if (all.isEmpty() && !more) {
+                message(a, tx(R.string.mod_dl_none), tx(search != null ? R.string.mod_dl_none_search : code[0] > 0 ? R.string.mod_dl_only_code : R.string.mod_dl_none_note, g.name));
+                return;
+            }
+            String[] names = new String[all.size()];
+            for (int i = 0; i < names.length; i++) {
+                ModFetch.Mod m = all.get(i);
+                List<ModFetch.Download> ok = m.usable();
+                names[i] = m.name + "\n" + m.author + " \u00b7 " + (ok.isEmpty() ? tx(R.string.mod_dl_page_only) : size(a, ok.get(0).size));
+            }
+            AlertDialog.Builder b = new AlertDialog.Builder(a).setTitle(tx(R.string.mod_dl_title))
+                    .setNegativeButton(tx(R.string.ui_cancel), null).setNeutralButton(tx(R.string.mod_dl_search), (x, w) -> search(a, g, id[0]));
+            if (names.length == 0) b.setMessage(tx(R.string.mod_dl_none_yet)); else b.setItems(names, (x, i) -> pickMod(a, g, all.get(i)));
+            if (more) b.setPositiveButton(tx(R.string.mod_dl_more), (x, w) -> mods(a, g, id[0], at[0] + 1, search, all));
+            AlertDialog d = b.create();
+            Feel.dialog(d);
+            d.show();
+            if (d.getListView() != null && !before.isEmpty()) d.getListView().setSelection(before.size());
+        });
+    }
+
+    private static String size(Activity a, long n) { return android.text.format.Formatter.formatShortFileSize(a, n); }
+
+    private static void search(Activity a, CheatsPage.Game g, long game) {
+        android.widget.EditText e = new android.widget.EditText(a);
+        e.setSingleLine(true);
+        e.setHint(tx(R.string.mod_dl_search_hint));
+        AlertDialog d = new AlertDialog.Builder(a).setTitle(tx(R.string.mod_dl_search)).setView(e).setNegativeButton(tx(R.string.ui_cancel), null)
+                .setPositiveButton(tx(R.string.mod_dl_search), (x, w) -> { String s = e.getText().toString().trim(); mods(a, g, game, 1, s.isEmpty() ? null : s, new ArrayList<>()); }).create();
+        Feel.dialog(d);
+        d.show();
+    }
+
+    /** A mod of the list: its files (and, in a zip with several mods or variants, its folders) to pick from when there is more than one */
+    private static void pickMod(Activity a, CheatsPage.Game g, ModFetch.Mod m) {
+        List<ModFetch.Download> files = new ArrayList<>(); List<ModFetch.Root> roots = new ArrayList<>(); List<String> names = new ArrayList<>();
+        for (ModFetch.Download d : m.usable()) {
+            if (d.judged.whole) { files.add(d); roots.add(null); names.add(d.file + "\n" + size(a, d.size) + (d.note.isEmpty() ? "" : " \u00b7 " + d.note)); continue; }
+            for (ModFetch.Root r : d.judged.roots) {
+                files.add(d); roots.add(r);
+                names.add((d.judged.roots.size() > 1 ? r.path.isEmpty() ? d.file : r.path : d.file) + "\n" + size(a, d.size) + (d.note.isEmpty() ? "" : " \u00b7 " + d.note));
+            }
+        }
+        if (files.isEmpty()) {
+            AlertDialog d = new AlertDialog.Builder(a).setTitle(m.name).setMessage(tx(R.string.mod_dl_archive)).setNegativeButton(tx(R.string.ui_cancel), null)
+                    .setPositiveButton(tx(R.string.mod_dl_open), (x, w) -> page(a, m)).create();
+            Feel.dialog(d);
+            d.show();
+            return;
+        }
+        if (files.size() == 1) { confirm(a, g, m, files.get(0), roots.get(0)); return; }
+        AlertDialog d = new AlertDialog.Builder(a).setTitle(m.name).setItems(names.toArray(new String[0]), (x, i) -> confirm(a, g, m, files.get(i), roots.get(i)))
+                .setNegativeButton(tx(R.string.ui_cancel), null).create();
+        Feel.dialog(d);
+        d.show();
+    }
+
+    private static void page(Activity a, ModFetch.Mod m) {
+        try { a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(m.page))); } catch (android.content.ActivityNotFoundException e) { message(a, m.name, m.page); }
+    }
+
+    private static void confirm(Activity a, CheatsPage.Game g, ModFetch.Mod m, ModFetch.Download f, ModFetch.Root root) {
+        String build = CheatsBridge.builds(g.titleId, g.packDir).stream().findFirst().orElse(null), v = build == null ? null : CheatsBridge.version(g.titleId, build);
+        AlertDialog d = new AlertDialog.Builder(a).setTitle(m.name)
+                .setMessage(tx(R.string.mod_dl_confirm, m.author, size(a, f.size), v != null ? v : build == null ? "?" : "build " + CheatsPage.shortBuild(build)))
+                .setNegativeButton(tx(R.string.ui_cancel), null).setNeutralButton(tx(R.string.mod_dl_open), (x, w) -> page(a, m))
+                .setPositiveButton(tx(R.string.mod_dl_get), (x, w) -> fetchMod(a, g, m, f, root)).create();
+        Feel.dialog(d);
+        d.show();
+    }
+
+    private static void fetchMod(Activity a, CheatsPage.Game g, ModFetch.Mod m, ModFetch.Download f, ModFetch.Root root) {
+        File[] old = a.getCacheDir().listFiles((dir, n) -> n.startsWith("mod_dl_"));
+        if (old != null) for (File o : old) if (System.currentTimeMillis() - o.lastModified() > 3600_000L) o.delete();   // an earlier download, installed long since
+        File zip = new File(a.getCacheDir(), "mod_dl_" + System.nanoTime() + ".zip");
+        if (a.getCacheDir().getUsableSpace() < f.size * 2) { message(a, m.name, tx(R.string.mod_dl_space, size(a, f.size * 2))); return; }
+        String[] err = {null};
+        boolean[] stop = {false}; int[] shown = {-1};
+        android.app.ProgressDialog wait = new android.app.ProgressDialog(a);
+        wait.setTitle(tx(R.string.mod_dl));
+        wait.setMessage(tx(R.string.mod_dl_getting, m.name));
+        wait.setCancelable(false);
+        wait.setButton(android.content.DialogInterface.BUTTON_NEGATIVE, tx(R.string.ui_cancel), (x, w) -> stop[0] = true);
+        wait.show();
+        off(a, g, () -> {
+            try {
+                ModFetch.download(f, root, zip, n -> {
+                    int p = f.size <= 0 ? 0 : (int) Math.min(100, n * 100 / f.size);
+                    if (p != shown[0]) { shown[0] = p; a.runOnUiThread(() -> { if (wait.isShowing()) wait.setMessage(tx(R.string.mod_dl_getting, m.name) + " " + p + "%"); }); }
+                    return !stop[0];
+                });
+            } catch (IOException | RuntimeException e) { err[0] = String.valueOf(e.getMessage()); zip.delete(); }
+        }, wait, () -> {
+            if (stop[0]) { zip.delete(); return; }
+            if (err[0] != null) { message(a, m.name, tx(R.string.mod_dl_failed, err[0])); return; }
+            String name = m.name.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", " ").trim();
+            if (name.length() > 60) name = name.substring(0, 60).trim();
+            if (!CheatsPage.showMods() || !dev.peanuts.settings.ModsSection.installPicked(a, Uri.fromFile(zip), (name.isEmpty() ? "Mod" : name) + ".zip", false)) {
+                zip.delete();
+                Toast.makeText(a, tx(R.string.ui_open_the_game_s_mods_cheats_2), Toast.LENGTH_LONG).show();
+            }
+        });
     }
 
     private static void pick(Activity a, boolean folder) {

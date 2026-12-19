@@ -562,7 +562,7 @@ final class Ondevice {
             tc.addView(title);
             top.addView(tc, Ui.weight());
             // ⋯: a listed game's own Manage (Game settings, saves, packs ... and Preparing, which leads here: manageJob); a game not listed yet: the job's
-            more = Ui.more(a, Tx.s(R.string.prepare_manage), v -> { Game g = job != null ? listedGame(job) : null; if (g != null) a.manageGame(g); else manage(); });
+            more = Ui.more(a, Tx.s(R.string.prepare_manage), v -> manage());   // 350: always the job's own sheet (stop, forget, delete): a listed game's page (manageGame) did nothing under the Peanuts Home, and the job is what this card is about
             LinearLayout.LayoutParams mp = (LinearLayout.LayoutParams) more.getLayoutParams();
             mp.leftMargin = dp(8);
             top.addView(more, mp);
@@ -866,6 +866,7 @@ final class Ondevice {
         void addGame(Job j) {
             if (!j.modArgs().isEmpty()) return;   // PEANUTS: a build with code mods has a pack of its own, never the game's list entry (onMessage)
             Prefs.open(a, "ondevice").edit().putString("added", addedKey(j)).apply();
+            dev.peanuts.build.BuildPipeline.prepared(a, j.titleId(), j.updated());   // an earlier failure of it in the build queue is past
             if (listed(j)) return;
             Pack p;
             try { p = Pack.read(j.pack()); } catch (IOException e) { return; }
@@ -1225,6 +1226,7 @@ final class Ondevice {
             line.setBackgroundColor(Ui.col(a, R.color.bn_card_stroke));
             Ui.add(box, line, 20, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)));
             if (running) Ui.add(box, Ui.small(a, Tx.s(R.string.prepare_pause_first_to_forget_or)), 14);
+            if (running) Ui.add(box, Ui.button(a, Tx.s(R.string.prepare_pause), Ui.Kind.TONAL, v -> { d[0].dismiss(); pauseJob("launcher"); }), 8, Ui.wrap());   // 350: stop it from here too, then Forget / Delete
             if (canSkip(j)) {   // stopped in the shader translation of a game the layer covers: finish with the code only, play now
                 Ui.add(box, Ui.small(a, PrepareText.SKIP_SHADERS_TEXT()), 14);
                 Ui.add(box, Ui.button(a, PrepareText.SKIP_SHADERS(), Ui.Kind.TONAL, v -> { d[0].dismiss(); skipShaders(j); }), 8, Ui.wrap());

@@ -35,10 +35,19 @@ static void rec(VkCommandBuffer cb, int b, int ind) {
 }
 static inline void pre(VkCommandBuffer cb, int kind) {
     if (!cb || cb != atomic_load_explicit(&g_tcb, memory_order_relaxed)) return;
+    if (kind == VKGB_C_FULL) vka_rp_bar_on_full_bar();
+    else vka_rp_bar_settle(cb);
     int ind, b = vkgb_cmd(&G, kind, &ind, &GS);
     if (b) rec(cb, b, ind);
 }
+static inline void pre_rp(VkCommandBuffer cb) {
+    if (!cb || cb != atomic_load_explicit(&g_tcb, memory_order_relaxed)) return;
+    vka_rp_bar_settle_pend(cb);
+    int ind, b = vkgb_cmd(&G, VKGB_C_WORK, &ind, &GS);
+    if (b) rec(cb, b, ind);
+}
 #define W(f, kind, params, ...) static void VKAPI_CALL g_##f params { pre(cb, kind); N.f(cb, __VA_ARGS__); }
+#define WRP(f, params, ...) static void VKAPI_CALL g_##f params { pre_rp(cb); N.f(cb, __VA_ARGS__); }
 W(vkCmdCopyBuffer, VKGB_C_WORK, (VkCommandBuffer cb, VkBuffer s, VkBuffer d, uint32_t n, const VkBufferCopy *r), s, d, n, r)
 W(vkCmdUpdateBuffer, VKGB_C_WORK, (VkCommandBuffer cb, VkBuffer d, VkDeviceSize o, VkDeviceSize n, const void *p), d, o, n, p)
 W(vkCmdFillBuffer, VKGB_C_WORK, (VkCommandBuffer cb, VkBuffer d, VkDeviceSize o, VkDeviceSize n, uint32_t v), d, o, n, v)
@@ -49,8 +58,8 @@ W(vkCmdBlitImage, VKGB_C_WORK, (VkCommandBuffer cb, VkImage s, VkImageLayout sl,
 W(vkCmdResolveImage, VKGB_C_WORK, (VkCommandBuffer cb, VkImage s, VkImageLayout sl, VkImage d, VkImageLayout dl, uint32_t n, const VkImageResolve *r), s, sl, d, dl, n, r)
 W(vkCmdClearColorImage, VKGB_C_WORK, (VkCommandBuffer cb, VkImage im, VkImageLayout l, const VkClearColorValue *v, uint32_t n, const VkImageSubresourceRange *r), im, l, v, n, r)
 W(vkCmdClearDepthStencilImage, VKGB_C_WORK, (VkCommandBuffer cb, VkImage im, VkImageLayout l, const VkClearDepthStencilValue *v, uint32_t n, const VkImageSubresourceRange *r), im, l, v, n, r)
-W(vkCmdBeginRendering, VKGB_C_WORK, (VkCommandBuffer cb, const VkRenderingInfo *ri), ri)
-W(vkCmdBeginRenderPass, VKGB_C_WORK, (VkCommandBuffer cb, const VkRenderPassBeginInfo *rb, VkSubpassContents sc), rb, sc)
+WRP(vkCmdBeginRendering, (VkCommandBuffer cb, const VkRenderingInfo *ri), ri)
+WRP(vkCmdBeginRenderPass, (VkCommandBuffer cb, const VkRenderPassBeginInfo *rb, VkSubpassContents sc), rb, sc)
 W(vkCmdDispatch, VKGB_C_DISPATCH, (VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z), x, y, z)
 W(vkCmdDispatchIndirect, VKGB_C_DISPATCH_IND, (VkCommandBuffer cb, VkBuffer b, VkDeviceSize o), b, o)
 W(vkCmdDispatchBase, VKGB_C_DISPATCH, (VkCommandBuffer cb, uint32_t bx, uint32_t by, uint32_t bz, uint32_t x, uint32_t y, uint32_t z), bx, by, bz, x, y, z)
@@ -76,12 +85,13 @@ void vka_gbar_install(void) {   // vka_dev.c, after vka_enc_install
     GB_FNS(GB_HOOK)
 }
 // The replay's command buffer: a submission's first, or the next part's (vka_exec.c). What came before it is not known until its first full barrier
-void vka_gbar_cb(VkCommandBuffer cb) { vkgb_reset(&G); atomic_store_explicit(&g_tcb, cb, memory_order_relaxed); }
+void vka_gbar_cb(VkCommandBuffer cb) { vka_rp_bar_reset(); vkgb_reset(&G); atomic_store_explicit(&g_tcb, cb, memory_order_relaxed); }
 // Before the command buffer ends (a part of the submission goes to the queue): what is pending or owed, recorded (a barrier in one part covers the parts after it)
 void vka_gbar_settle(VkCommandBuffer cb) { pre(cb, VKGB_C_WORK); }
 // A game barrier outside a draw pass (vka_exec.c OP_BARRIER): 1 = taken, 0 = the caller records the full barrier
 int vka_gbar_game(VkCommandBuffer cb, uint32_t bits) {
     if (!cb || cb != atomic_load_explicit(&g_tcb, memory_order_relaxed) || vka_rp_is_open()) { GS.full++; return 0; }
+    vka_rp_bar_settle(cb);
     if (!vkgb_game(&G, bits, VKA_ENV("DM_VK_BAR_NARROW", 1) != 0, &GS)) return 0;
     // The dispatches before it need no barrier of the host's after them ("Dispatch order"): this one is recorded before any other work
     { extern uint64_t vka_disp_cleared; VkCommandBuffer p = cb; if (atomic_compare_exchange_strong(&vka_disp_pend, &p, VK_NULL_HANDLE)) vka_disp_cleared++; }

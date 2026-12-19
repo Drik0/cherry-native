@@ -154,6 +154,31 @@ class Layer(unittest.TestCase):
         self.assertEqual(L.pick(stages, pairs, built, 'v1', batch=1), ['k1'])   # a compute shader asked first still goes before newer draw shaders
         self.assertEqual(L.pick(stages, pairs, built, 'v1', batch=3), ['k1', 'k6', 'k5', 'k2'])
 
+    def test_prior_library_only_supplies_proven_entries(self):
+        from dm.tools.tests.test_android_shader_delta import write_lib, spirv
+        import vk_android_delta as delta
+        current, old, inputs = '88438aab141a', '29046098b02d', '5dd843bed8d1'
+        vs, ps, cs = ('%016x' % i for i in (1, 2, 3))
+        run = {vs: (*nvn2(0, 1), 'vs'), ps: (*nvn2(4, 2), 'ps'), cs: (*nvn2(5, 3), 'cs')}
+        path = self.d / ('v-' + old)
+        pairs = {vs: [ps]}
+        L.save_state(path, 'game', inputs, pairs)
+        write_lib(path / 'dmsh_vk.lib', old, game=GAME, abi=delta.abi_digest(), codec=0,
+                  shaders=[(k, [spirv(20, 1)], b'') for k in run])
+        hashes = {k: k for k in run}
+        manifest = path / delta.MANIFEST
+        manifest.write_text(delta.format_manifest(old, GAME, inputs, hashes))
+        def reuse(version=current, game_in='game', partners=pairs):
+            return L.prior_layer(self.d, version, GAME, game_in, run, partners)[0]
+        self.assertEqual(reuse(), {vs: vs, ps: ps})   # compute layout is outside the request key
+        self.assertEqual(reuse(version='111111111111'), {})
+        self.assertEqual(reuse(game_in='updated'), {})
+        self.assertEqual(reuse(partners={}), {})
+        manifest.write_text(delta.format_manifest(old, GAME, inputs, {vs: vs, ps: '-'}))
+        self.assertEqual(reuse(), {})   # no vertex padded using a failed pixel entry
+        manifest.write_bytes(b'cut')
+        self.assertEqual(reuse(), {})
+
     def test_carry_results(self):
         res = self.d / 'res'; res.mkdir()
         def result(key, inputs):
@@ -197,7 +222,7 @@ class Layer(unittest.TestCase):
         def head(k):
             f = vdir / 'results' / f'{k}.r'; d = f.read_bytes(); return json.loads(d[12:12 + struct.unpack_from('<I', d, 8)[0]])
         def fake_build(killed):
-            def run(pkg, lib, env, order):
+            def run(pkg, lib, env, order, expected=None):
                 st = json.loads((vdir / L.STATE).read_text())   # saved before the build: the digest this run writes its results with
                 seen.append(st['layer'])
                 (vdir / 'results').mkdir(parents=True, exist_ok=True)
@@ -234,7 +259,7 @@ class Layer(unittest.TestCase):
         self.req = root / 'req'; self.req.mkdir()
         keys = [self.put(5, i) for i in range(1, 6)]
         seen = []
-        def run(pkg, lib, env, order):
+        def run(pkg, lib, env, order, expected=None):
             seen.append((env.get('DMSH_VK_BATCH'), len((Path(env['DM_GAMES_DIR']) / GAME / 'shader_map.tsv').read_text().splitlines()) - 1))
             return 1   # (no built.tsv, no verify record: only what the run was given counts here)
         orig = (L.run_build, L.kept_keys)

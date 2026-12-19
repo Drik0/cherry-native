@@ -45,6 +45,9 @@ struct lsfg_chain {
     VkBuffer ubuf; VkDeviceMemory umem; uint8_t *umap; VkDeviceSize ustride; lubo ubo[MAX_UBO]; int nubo;
     limg imgs[MAX_IMAGES]; int nimg; VkDeviceSize bytes;   // bytes: the images' memory (their requirements)
     limg *frames[2];
+#ifdef NX_HEXAGON
+    vka_img *snapshot[2];
+#endif
     // mipmaps
     lpass mip_pass; VkDescriptorSet mip_sets[2]; VkExtent2D flow_ext; limg *mip[MIPS];
     // alpha
@@ -485,10 +488,17 @@ lsfg_chain *lsfg_chain_new(const lsfg_modules *mods, VkExtent2D ext, float flow_
 
 void lsfg_chain_free(lsfg_chain *c) {   // the pipelines stay (passes_get)
     if (!c) return;
+#ifdef NX_HEXAGON
+    for (int i = 0; i < 2; ++i) if (c->snapshot[i]) c->frames[i]->img = VK_NULL_HANDLE;
+#endif
     for (int i = 0; i < c->nimg; i++) {
         if (c->imgs[i].view) vk.vkDestroyImageView(V.dev, c->imgs[i].view, NULL);
         if (c->imgs[i].img) { vk.vkDestroyImage(V.dev, c->imgs[i].img, NULL); vka_imem_free(&c->imgs[i].m); }
     }
+#ifdef NX_HEXAGON
+    // The presentation fences can retain an input beyond the life of this chain.
+    for (int i = 0; i < 2; ++i) vka_tex_drop(c->snapshot[i]);
+#endif
     if (c->pool) lk.vkDestroyDescriptorPool(V.dev, c->pool, NULL);
     if (c->cpool) lk.vkDestroyCommandPool(V.dev, c->cpool, NULL);
     if (c->samp) vk.vkDestroySampler(V.dev, c->samp, NULL);
@@ -498,6 +508,35 @@ void lsfg_chain_free(lsfg_chain *c) {   // the pipelines stay (passes_get)
     if (c->umem) vk.vkFreeMemory(V.dev, c->umem, NULL);
     free(c);
 }
+
+// Shared metadata for generated pictures and the unscaled RGBA8 inputs.
+vka_img *lsfg_picture(VkExtent2D e, int i) {
+    vka_img *im = calloc(1, sizeof *im);
+    if (!im) return NULL;
+    im->serial = 0xF6000000ull + (uint64_t)i; im->refs = 1; im->inited = 1; im->gpu_owned = 1;
+    im->f = (vka_fmt){VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, 0, 0, 4, 1, 1};
+    im->d.target = NVN_TEXTURE_TARGET_2D; im->d.width = e.width; im->d.height = e.height;
+    im->usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    im->aspect = VK_IMAGE_ASPECT_COLOR_BIT; im->w = e.width; im->h = e.height; im->depth = im->layers = im->levels = im->samples = 1;
+    return im;
+}
+
+#ifdef NX_HEXAGON
+// Transfer ownership of this allocation once. The chain still writes the image on
+// V.q, after all the earlier presents that sampled it, with a full barrier.
+vka_img *lsfg_chain_snapshot(lsfg_chain *c, uint64_t count) {
+    unsigned i = count % 2;
+    if (!c->snapshot[i]) {
+        limg *src = c->frames[i];
+        vka_img *im = lsfg_picture(src->ext, LSFG_MAX_GENERATIONS + i);
+        if (!im) return NULL;
+        im->img = src->img;
+        im->m = src->m;
+        c->snapshot[i] = im;
+    }
+    return vka_tex_ref(c->snapshot[i]);
+}
+#endif
 
 VkImage lsfg_chain_input(lsfg_chain *c, uint64_t count) { return c->frames[count % 2]->img; }
 VkImage lsfg_chain_probe(lsfg_chain *c, VkExtent2D *ext) { const limg *m = c->mip[PROBE_MIP]; *ext = m->ext; return m->img; }
@@ -510,10 +549,14 @@ int lsfg_chain_debug_images(lsfg_chain *c, lsfg_dbg_img *out, int max) {
 }
 
 // LsfgChain::DispatchShared: mipmaps of the new frame, the 4 alpha stages at every level, beta
-void lsfg_chain_shared(lsfg_chain *c, VkCommandBuffer cb, uint64_t count) {
+void lsfg_chain_mips(lsfg_chain *c, VkCommandBuffer cb, uint64_t count) {
     barrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     run(cb, &c->mip_pass, c->mip_sets[count % 2], groups(c->flow_ext.width, 6), groups(c->flow_ext.height, 6));
+}
+
+void lsfg_chain_shared(lsfg_chain *c, VkCommandBuffer cb, uint64_t count) {
+    lsfg_chain_mips(c, cb, count);
     for (int s = 0; s < ALPHA_STAGES; s++) {
         cbar(cb);
         vk.vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, c->alpha_pass[s].pipe);
@@ -545,6 +588,22 @@ static void delta_run(lsfg_chain *c, VkCommandBuffer cb, int i, int k, size_t sl
 static void gen_run(lsfg_chain *c, VkCommandBuffer cb, size_t slot, uint64_t count) {
     run(cb, &c->gen_pass, c->gen_sets[slot][count % 2], groups(c->out_ext.width, 4), groups(c->out_ext.height, 4));
 }
+
+#ifdef NX_HEXAGON
+VkImage lsfg_chain_mip(lsfg_chain *c, int level, VkExtent2D *ext) {
+    *ext = c->mip[level]->ext;
+    return c->mip[level]->img;
+}
+VkImage lsfg_chain_motion(lsfg_chain *c, size_t g, int index, VkExtent2D *ext) {
+    limg *image = index == 0 ? c->gamma[MIPS - 1].c[g].out :
+                  index == 1 ? c->delta[DELTA_N - 1].c[g].out1 : c->delta[DELTA_N - 1].c[g].out2;
+    *ext = image->ext;
+    return image->img;
+}
+void lsfg_chain_synthesize(lsfg_chain *c, VkCommandBuffer cb, uint64_t count, size_t ng) {
+    for (size_t g = 0; g < ng; ++g) gen_run(c, cb, gen_slot(ng, g), count);
+}
+#endif
 
 // The wavefront: the step (barrier interval) at which each stage runs. Gamma is one chain, level after level: stage k of level i at GAMMA_STAGES * i + k. Delta at level
 // i reads its own images, gamma level i - 1's output (stages 0, 4, 5) and delta level i - 1's out1 (stage 5) and out2 (stage 9): it starts once gamma level i - 1 is

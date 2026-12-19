@@ -151,6 +151,7 @@ When something goes wrong, start at [Troubleshooting](../troubleshooting/README.
 - [How do I pick a driver for all games, or for one game?](gpu-drivers.md#how-do-i-pick-a-driver-for-all-games-or-for-one-game)
 - [How do I go back to the system driver, or remove a driver?](gpu-drivers.md#how-do-i-go-back-to-the-system-driver-or-remove-a-driver)
 - [How do I check which driver a game really used?](gpu-drivers.md#how-do-i-check-which-driver-a-game-really-used)
+- [Why does the phone's own driver run when a custom driver is picked?](gpu-drivers.md#why-does-the-phones-own-driver-run-when-a-custom-driver-is-picked)
 - [What do the Readiness check and the Graphics self-test tell me?](gpu-drivers.md#what-do-the-readiness-check-and-the-graphics-self-test-tell-me)
 - [A driver made things worse. What can I try?](gpu-drivers.md#a-driver-made-things-worse-what-can-i-try)
 

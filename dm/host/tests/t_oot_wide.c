@@ -173,44 +173,6 @@ static void ui_check(int which) {   // 0..3: no change (unset, 16:9, another bui
     assert(r[1] == 0 && r[2] == 0 && r[3] == 1920 && r[4] == 1080);
 }
 
-// ---- draw distance: DM_OOT_DRAW_DISTANCE caps the main camera's far plane, once, live, and only on the game's own 16:9 lens ----
-static void far_check(int which) {   // 0 unset, 1 "0", 2 junk, 3 "5" (below 10), 4 "100", 5 "100" with 21:9, 6 "100" on another build, 7 "100" and a 1:1 shadow-like lens, 8 "5000" (above the far plane)
-    static const char *val[] = {NULL, "0", "abc", "5", "100", "100", "100", "100", "5000"};
-    _Alignas(16) unsigned char p[0x100];
-    uint64_t a = (uintptr_t)p;
-    g_nmod = 1;
-    strcpy(g_mod[0].name, "main");
-    strcpy(g_mod[0].build_id, which == 6 ? "0000" : OOT_MAIN_BUILD);
-    if (which == 5) setenv("DM_VK_PICTURE_ASPECT", "21:9", 1); else unsetenv("DM_VK_PICTURE_ASPECT");
-    if (val[which]) setenv("DM_OOT_DRAW_DISTANCE", val[which], 1); else unsetenv("DM_OOT_DRAW_DISTANCE");
-    make(p, 60, which == 7 ? 1.0 : K169);
-    wrf(a + P_NEAR, 0.5f); wrf(a + P_FAR, 1000.0f);
-    for (int reg = 0; reg < 29; reg += 7) gate(a, reg);
-    int cut = which == 4 || which == 5;
-    assert(rdf(a + P_NEAR) == 0.5f);
-    assert(cut ? rdf(a + P_FAR) == 100.5f : rdf(a + P_FAR) == 1000.0f);
-    // five sites, every frame: the far plane is capped once
-    for (int i = 0; i < 1000; i++) gate(a, i % 29);
-    assert(cut ? rdf(a + P_FAR) == 100.5f : rdf(a + P_FAR) == 1000.0f);
-    if (!cut) return;
-    // the camera update writes a fresh far plane: capped again; a live change takes the next fresh value; a plane inside the cap stays
-    wrf(a + P_ASPECT, (float)K169); wrf(a + P_FAR, 2000.0f); gate(a, 20); gate(a, 20);
-    assert(rdf(a + P_FAR) == 100.5f);
-    setenv("DM_OOT_DRAW_DISTANCE", "250", 1);
-    wrf(a + P_ASPECT, (float)K169); wrf(a + P_FAR, 2000.0f); gate(a, 20);
-    assert(rdf(a + P_FAR) == 250.5f);
-    wrf(a + P_ASPECT, (float)K169); wrf(a + P_FAR, 200.0f); gate(a, 20);
-    assert(rdf(a + P_FAR) == 200.0f);
-    unsetenv("DM_OOT_DRAW_DISTANCE");
-    wrf(a + P_ASPECT, (float)K169); wrf(a + P_FAR, 2000.0f); gate(a, 20);
-    assert(rdf(a + P_FAR) == 2000.0f);
-    // planes that are not the game's (far below near, absurd, zero) are left alone
-    setenv("DM_OOT_DRAW_DISTANCE", "100", 1);
-    wrf(a + P_FAR, 0.25f); gate(a, 0); assert(rdf(a + P_FAR) == 0.25f);
-    wrf(a + P_FAR, 1e9f); gate(a, 0); assert(rdf(a + P_FAR) == 1e9f);
-    wrf(a + P_NEAR, 0.0f); wrf(a + P_FAR, 0.0f); gate(a, 0); assert(rdf(a + P_FAR) == 0.0f);
-}
-
 // ---- model LOD distance: DM_OOT_LOD_SCALE scales the scene manager's start coefficient and ModelLodParam's MaxLevelDistScale, live, and puts the game's values back ----
 static void lod_check(int which) {   // 0 unset, 1 junk, 2 "0.05" (below 0.1), 3 "1.5" (above 1), 4 "0.5", 5 "0.5" on another build, 6 "0.5" with a parent param, 7 "0.5" and a param of another type
     static const char *val[] = {NULL, "abc", "0.05", "1.5", "0.5", "0.5", "0.5", "0.5"};
@@ -281,18 +243,6 @@ int main(void) {
         }
     }
     puts("oot lod: 8 model LOD distance cases passed");
-    for (int i = 0; i < 9; i++) {
-        pid_t child = fork();
-        assert(child >= 0);
-        if (!child) { far_check(i); _exit(0); }
-        int status;
-        assert(waitpid(child, &status, 0) == child);
-        if (!WIFEXITED(status) || WEXITSTATUS(status)) {
-            fprintf(stderr, "oot far case %d failed\n", i);
-            return 1;
-        }
-    }
-    puts("oot far: 9 draw distance cases passed");
     for (int i = 0; i < 10; i++) {
         pid_t child = fork();
         assert(child >= 0);

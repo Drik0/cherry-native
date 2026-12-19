@@ -11,6 +11,7 @@
 #include <string.h>
 #include <stdlib.h>   // PEANUTS: getenv/atoi (vka_red_repeat)
 #include "../nvn/nvn_obj.h"
+#include "../nvn/nvn_progsnap.h"   // vka_dstate.pown: the queue's own copies of the programs it binds
 #include "../../host/dm.h"
 #include "vka_fmtlist.h"
 #include "vka_soft.h"
@@ -217,7 +218,7 @@ void vka_rp_exec(const uint8_t *handle, uint64_t fence);   // fence: the submiss
 uint64_t vka_rp_sub_commit(uint64_t reserved);
 void vka_rp_queue_activate(uint64_t serial);
 void vka_rp_queue_forget(uint64_t serial);
-void vka_rp_prog_forget(const prog_t *p);   // a finalized program leaves every queue's bindings (replay thread)
+void vka_rp_prog_forget(const prog_t *p, uint64_t serial);   // a finalized program leaves every queue's bindings (replay thread)
 void vka_rp_set_queue_origin(int on);
 int vka_worker_on(void);                              // DM_VK_WORKER (default 1): submissions are replayed on the replay worker thread
 uint64_t vka_present_reserve(void);
@@ -325,6 +326,7 @@ void vka_mali_set_arch_opt_override(int mode);
 int vka_mali_arch_opt_on(void);
 int vka_mali_bar_opt_on(void);
 int vka_mali_tbdr_opt_on(void);
+int vka_mali_sw_ub_opt_on(void);
 uint32_t vka_exec_discard_mask(const p_set_rt *rt, int has_rt, uint32_t w, uint32_t h);
 void vka_mali_sync_reset(void);
 uint32_t vka_mali_iv_gen(void);
@@ -785,6 +787,7 @@ double vka_gpu_span_ms(uint64_t f);   // frame f's submissions from first part's
 typedef struct {
     vka_bstate b;
     const prog_t *bst[VKA_NSTAGE], *cprog;   // the program bound per graphics stage (NVN stage bits; [5] unused, [6] / [7] NVN2's task and mesh bits), the compute program
+    prog_snap_t pown[VKA_NSTAGE + 2];   // the copies bst / cprog name: a BindProgram record's copy lives in the game's command memory (nvn_progsnap.h nvn_prog_own)
     blend_st blend[8]; color_st color; chmask_st chmask; ms_st ms; poly_st poly; ds_st ds;
     va_st attr[16]; int nattr; vs_st stream[16]; int nstream; NVNbufferRange vbuf[16];
     uint32_t st_vmask[2], st_wmask[2], st_ref[2];
@@ -802,6 +805,7 @@ typedef struct {
 } vka_dstate;
 uint64_t vka_stamp(void);   // a new stamp, never 0 and never given twice
 void vka_dstate_reset(vka_dstate *d);
+void vka_dstate_moved(vka_dstate *to, const vka_dstate *from);   // after a struct copy: the bindings name the copy's own program copies (vka_draw.c)
 int vka_classic_rp(void);   // DM_VK_CLASSIC_RP: the game's passes as VkRenderPasses with imageless framebuffers (vka_draw.c)
 VkRenderPass vka_rp_compat(const VkFormat *cf, uint32_t n, VkFormat df, VkFormat sf, uint32_t samples);   // a render pass pipelines of those targets are made against
 int vka_state_op(vka_dstate *d, uint32_t op, const void *a);   // 1 = a state record, taken
@@ -851,6 +855,11 @@ void vka_gbar_cb(VkCommandBuffer cb);       // the replay's command buffer (a su
 void vka_gbar_settle(VkCommandBuffer cb);   // before it ends: what is pending, recorded
 int vka_gbar_game(VkCommandBuffer cb, uint32_t bits);   // a game barrier outside a draw pass: 1 = taken, 0 = record the full barrier
 void vka_gbar_stats(char *b, size_t n, double frames);
+// MB-6 G4: Deferred/stage-scoped vka_rp_end() barrier (opt-in DM_VK_MALI_RP_BAR_NARROW, default 0, Mali staging only)
+void vka_rp_bar_settle(VkCommandBuffer cb);
+void vka_rp_bar_settle_pend(VkCommandBuffer cb);
+void vka_rp_bar_reset(void);
+void vka_rp_bar_on_full_bar(void);
 void vka_enc_start(VkCommandBuffer cb);     // after vkBeginCommandBuffer on the replay thread: its calls into cb are deferred (when DM_VK_ENC is on)
 void vka_enc_stop(void);                    // before vkEndCommandBuffer / a submit / a pool use: every deferred call made, none deferred from now on
 void vka_enc_sync(void);                    // every deferred call made (a direct call that must land in order follows)

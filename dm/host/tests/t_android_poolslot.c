@@ -22,6 +22,12 @@ int main(void) {
     CHECK(vkps_late(11, 12, 100, 99) == 0 && vkps_late(11, 12, 100, 150) == 0, "every older part done: written at once");
     CHECK(vkps_late(0, 12, 100, 98) == 0 && vkps_late(11, 0, 100, 98) == 0, "from or to the null view: written at once");
     CHECK(vkps_late(11, 11, 100, 98) == 0 && vkps_late(11, 12, 0, 98) == 0, "the same image, or a first content not known: written at once");
+    uint64_t writes = t.writes, changes = t.changes;
+    CHECK(!vkps_clear(&t, 4000000, &old) && !old, "unknown slot: no allocation or write");
+    CHECK(vkps_clear(&t, 5, &old) && old == vb && !t.e[5].v && !t.e[5].serial, "clear a previously bound view");
+    CHECK(!vkps_clear(&t, 5, &old) && !old && t.writes == writes + 1 && t.changes == changes + 1, "null already: no second write");
+    CHECK(vkps_put(&t, 5, vb, 11, &old) && !old, "recycled handle and same guest serial after clear: must rebind");
+    CHECK(vkps_clear(&t, 5, NULL) && t.e[4096].v == va, "clear without old, other slots unchanged");
     vkps_free(&t);
     if (g_fail) { printf("t_android_poolslot: %d FAILED\n", g_fail); return 1; }
     printf("PASS: pool table slots (vka_poolslot.h): written only when their view changes, changes counted\n");

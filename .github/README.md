@@ -1,4 +1,4 @@
-<p align="center"><img src="android/images/cherry.png" alt="Cherry Native logo" width="128"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/skoghostz/cherry-native/main/android/images/cherry.png" alt="Cherry Native logo" width="128"></p>
 
 <h1 align="center">Cherry Native</h1>
 
@@ -70,10 +70,11 @@ Free storage: a game needs room for its shaders and pack, about 1.3× the size o
 
 ## Supported games
 
-- **Switch 1:** every game in the list below is supported, 202 games, all from our library (Peanuts Native's profiles plus our own fixes).
+- **Switch 1:** 222 games. 202 come from our library (Peanuts Native's profiles plus our own fixes); the 20 listed first came from Banana Native in 350 and have not been tested in Cherry yet.
 - **Switch 2:** the games under *Switch 2* are supported and tested on Android phones.
-- **Switch 2, experimental:** more Switch 2 games are in the app but have only been tested on the Mac so far. They are listed under
-  [*Switch 2, experimental*](#switch-2-experimental-profiles-from-nxnative-tested-only-on-the-mac): try them, but no promise that they work yet.
+- **Switch 2, tested with problems:** games players ran on Android that do not look or run right yet.
+- **Switch 2, experimental:** more Switch 2 games are in the app, with no report of them starting on Android yet. They are listed under
+  [*Switch 2, experimental*](#switch-2-experimental-not-confirmed-on-android): try them, but no promise that they work yet.
 
 ### Switch 2 (from Banana Native)
 
@@ -97,20 +98,31 @@ Free storage: a game needs room for its shaders and pack, about 1.3× the size o
 | The Duskbloods Network Test (not playable yet) | `0400D1D02399A000` | v0 |
 | Splatoon Raiders (not playable yet) | `0400380020056000` | update 65536 |
 
-### Switch 2, experimental (profiles from nxnative, tested only on the Mac)
+### Switch 2, tested on Android by players (with problems)
 
-These games are in the APK, but nobody has tested them on Android yet. Their profiles come from [nxnative](https://github.com/seedds/nxnative), where they were brought up on the Mac. They may not boot, may crash, or may need more RAM than your phone has (several reserve the Switch 2's 9 GB memory pool). No promise that they work: reports of what happens on your device are welcome.
+These left the experimental list: the developer or a player ran them on an Android device. **Tested does not mean fixed:** see *Result*.
+
+| Game | Title ID | Version | Result | Tested by |
+|---|---|---|---|---|
+| Resident Evil 4 | `0400569027BF4000` | v131072 | Runs, gameplay reached. The scene is still far too dark and some GPUs stop on a hang | the developer, [DrMarte-67](https://github.com/DrMarte-67) |
+| ELDEN RING Tarnished Edition | `0400F5802371E000` | v0 (1.0.1) | Tested on a Snapdragon phone. Has its own settings page, from Elden Native | the developer |
+| The Witcher 3: Wild Hunt — Nintendo Switch 2 Edition | `040012F028BC2000` | v0 (5.01) | Runs, gameplay reached (about 10 fps). HUD, text and minimap are right; lighting is wrong (black and white scene) | the developer |
+| Xenoblade Chronicles: Definitive Edition – Nintendo Switch 2 Edition | `0400FF500E34A001` | v0 (2.0.0) | Crashed at start on 349. Fixed in 350, waiting for a new test | [halasik3](https://github.com/halasik3) |
+| PRAGMATA | `0400C76024710000` | v196608 | Crashed at start on 349. Fixed in 350, waiting for a new test | [xxxnas](https://github.com/xxxnas), [dazziboo-ctrl](https://github.com/dazziboo-ctrl), [viva-dany-lgtm](https://github.com/viva-dany-lgtm) |
+| Stellar Blade Complete Edition | `0400341027E14000` | v0 (1.0.0) | Crashed at start on 349. The 350 memory fix may help, not confirmed | [dazziboo-ctrl](https://github.com/dazziboo-ctrl) |
+
+### Switch 2, experimental (not confirmed on Android)
+
+These games are in the APK, but we have no report of them starting on Android yet. Most profiles come from [nxnative](https://github.com/seedds/nxnative), where they were brought up on the Mac; the last ones come from Banana Native. They may not boot, may crash, or may need more RAM than your phone has (several reserve the Switch 2's 9 GB memory pool). No promise that they work: reports of what happens on your device are welcome.
 
 | Game | Title ID | Version |
 |---|---|---|
 | Red Dead Redemption: Nintendo Switch 2 Edition | `040000B0196AA000` | v458752 |
 | Kunitsu-Gami: Path of the Goddess | `04000470212CE000` | v0 (4.1.0) |
 | Resident Evil 7 Biohazard Gold Edition | `0400101024F7A000` | v0 |
-| The Witcher 3: Wild Hunt — Nintendo Switch 2 Edition | `040012F028BC2000` | v0 (5.01) |
 | Hollow Knight: Silksong – Nintendo Switch 2 Edition | `040013C00E930000` | v0 (1.0.30000) |
 | Mario Kart 8 Deluxe | `0400152000022000` | v0 (4.0.1) |
 | DELTARUNE | `0400303021AAC000` | v655360 |
-| Stellar Blade Complete Edition | `0400341027E14000` | v0 (1.0.0) |
 | Xenoblade Chronicles X: Definitive Edition – Nintendo Switch 2 Edition | `0400453019AA8001` | v0 (2.0.0) |
 | Animal Crossing: New Horizons – Nintendo Switch 2 Edition | `04006F8002326000` | v0 (3.0.3) |
 | Xenoblade Chronicles 3 – Nintendo Switch 2 Edition | `040074F013262001` | v786432 (3.0.0) |
@@ -130,17 +142,36 @@ These games are in the APK, but nobody has tested them on Android yet. Their pro
 | Xenoblade Chronicles 2 – Nintendo Switch 2 Edition | `0400E95004038001` | v0 (3.0.1) |
 | The Legend of Zelda: Tears of the Kingdom – Nintendo Switch 2 Edition | `0400F2C0115B6001` | v0 (1.4.3) |
 | Pokémon Legends: Z-A – Nintendo Switch 2 Edition | `0400F43008C44001` | v0 (2.0.2) |
-| ELDEN RING Tarnished Edition | `0400F5802371E000` | v0 (1.0.1) |
-| Xenoblade Chronicles: Definitive Edition – Nintendo Switch 2 Edition | `0400FF500E34A001` | v0 (2.0.0) |
-| Resident Evil 4 | `0400569027BF4000` | v131072 |
 | Nintendo Switch Sports Resort | `04008E001F098000` | v65536 |
 | Sonic Frontiers Definitive Edition | `0400921025B32000` | v65536 (1.0.0) |
-| PRAGMATA | `0400C76024710000` | v196608 |
+| Overcooked! 2 - Nintendo Switch 2 Edition | `04006FD0080B2001` | v0 |
+| Super Mario Odyssey - Nintendo Switch 2 Edition | `0400000000010000` | v0 |
+| Super Mario Party Jamboree - Nintendo Switch 2 Edition + Jamboree TV | `0400965017338001` | v458752 |
 
-### Switch 1 (from Peanuts Native 0.2.1, 202 games)
+### Switch 1 (from Peanuts Native 0.2.2.1 and Banana Native, 222 games)
 
 | Game | Title ID | Game update |
 |---|---|---|
+| Apollo Justice: Ace Attorney Trilogy | `010020D01B890000` | v65536 (new in 350, not tested in Cherry) |
+| Bloodstained: Curse of the Moon 2 | `01004680124E6000` | v327680 (new in 350, not tested in Cherry) |
+| Cytus α | `010063100B2C2000` | v393216 (new in 350, not tested in Cherry) |
+| FINAL FANTASY V | `0100AA201415C000` | v393216 (new in 350, not tested in Cherry) |
+| FINAL FANTASY VI | `0100AA001415E000` | v458752 (new in 350, not tested in Cherry) |
+| It Takes Two | `010092A0172E4000` | v196608 (new in 350, not tested in Cherry) |
+| Kirby's Dream Buffet | `0100A8E016236000` | v0 (new in 350, not tested in Cherry) |
+| Mario Golf: Super Rush | `0100C9C00E25C000` | v262144 (new in 350, not tested in Cherry) |
+| Metroid Prime 4: Beyond | `010019A01E2F2000` | v131072 (new in 350, not tested in Cherry) |
+| Overcooked! All You Can Eat | `0100F28011892000` | v786432 (new in 350, not tested in Cherry) |
+| Persona 5 Tactica | `010087701B092000` | v262144 (new in 350, not tested in Cherry) |
+| Princess Peach: Showtime! | `01007A3009184000` | v0 (new in 350, not tested in Cherry) |
+| ROMANCE OF THE THREE KINGDOMS XIV: Diplomacy and Strategy Expansion Pack | `0100ED7012DB2000` | v458752 (new in 350, not tested in Cherry) |
+| Sonic Superstars | `01008F701C074000` | v327680 (new in 350, not tested in Cherry) |
+| South Park: The Stick of Truth | `010095300B6A4000` | v65536 (new in 350, not tested in Cherry) |
+| Super Mario 3D All-Stars | `010049900F546000` | v393216 (new in 350, not tested in Cherry) |
+| Super Nintendo Entertainment System – Nintendo Classics | `01008D300C50C000` | v1966080 (new in 350, not tested in Cherry) |
+| The Binding of Isaac: Rebirth | `01009BC00C38A000` | v0 (new in 350, not tested in Cherry) |
+| The Rogue Prince of Persia | `01008D9022462000` | v262144 (new in 350, not tested in Cherry) |
+| Twelve Minutes | `0100CD701434C000` | v0 (new in 350, not tested in Cherry) |
 | 13 Sentinels: Aegis Rim | `01003FC01670C000` | 1.10 |
 | Advance Wars 1+2: Re-Boot Camp | `0100300012F2A000` | 1.0.0 (base) |
 | AI: THE SOMNIUM FILES - nirvanA Initiative | `0100713016CCC000` | 1.0.2 |
@@ -345,20 +376,36 @@ These games are in the APK, but nobody has tested them on Android yet. Their pro
 
 The app tells you if your dump is another version.
 
+## Help wanted: RE Engine games and The Witcher 3
+
+Resident Evil 4 (and probably other Capcom games on the RE Engine) and The Witcher 3 start and reach gameplay, but their picture is still wrong and **we have not solved it**. If you know Vulkan, NVN or these engines, please take a look:
+
+- **Resident Evil 4:** the scene is almost black. The G-buffer's albedo is mostly black, and the material block its shaders point to is never filled: it reads zeros. It depends on the view: facing one way the albedo is right. Indirect culling and the pipelines were ruled out.
+- **The Witcher 3:** HUD, text and minimap are right, but the 3D scene is only black and blown-out white, and vertices sometimes explode. The shaders and texture layouts were checked against the game's own files; lighting / exposure is the main suspect.
+
+Ideas, logs, captures and pull requests are welcome in the [issues](https://github.com/skoghostz/cherry-native/issues).
+
 ## Credits
 
 Cherry Native exists thanks to these projects and the people behind them:
 
-- **[Asterwake](https://github.com/Link-248/asterwake)** by its developers: the Switch 2 engine (1.0.13) in Standard and Mali, and the RAM saver, image memory,
+- **[Asterwake](https://github.com/Link-248/asterwake)** by its developers: the Switch 2 engine (1.3.4) in Standard and Mali, and the RAM saver, image memory,
   texture and pipeline-cache work ported into the Switch 1 engine of all three flavours (GPL-3.0).
 - **MaliPeanutGPT** by its developers: the Switch 1 engine for Mali GPUs in the Mali flavour.
 - **[Banana Native](https://git.eden-emu.dev/Wick3dPhant0m/BananaNative)** by moceure and its contributors: the Switch 2 side.
 - **[Peanuts Native](https://github.com/igawa6/peanuts-native)** by igawa6 and its contributors: the Switch 1 side and much of the interface.
-- **[nxnative](https://github.com/seedds/nxnative)** by seedds: the base both projects are built on, and everything it credits.
+- **[nxnative](https://github.com/seedds/nxnative)** by seedds: the base both projects are built on, and everything it credits. Its Switch 2 profiles and The Witcher 3's shader-cache readers are in Cherry too.
+- **[Elden Native](https://github.com/0xm3trix/elden-native)** by 0xm3trix: ELDEN RING's settings and fixes, and the tessellation modes every Switch 2 game uses.
+- **[DroidPlay Core](https://github.com/enjoyerofslop/droidplay-core)** by enjoyerofslop and its contributors: mesh shaders on GPUs with 16-lane subgroups.
+- **[nx-cheats-db](https://github.com/sthetix/nx-cheats-db)** by sthetix and HamletDuFromage's cheat database, and [GameBanana](https://gamebanana.com) and its mod authors: the in-app cheat and mod downloads.
 - [Ryujinx](https://github.com/Ryujinx/Ryujinx)'s shader translator, [Eden](https://git.eden-emu.dev/eden-emu/eden),
   [lsfg-vk](https://github.com/PancakeTAS/lsfg-vk), [switch2mac](https://github.com/azmasm/switch2mac),
   [Eglantine](https://github.com/djihads80/eglantine), [kartnative](https://github.com/pahorema/kartnative),
   [nx2android](https://github.com/shirai91/nx2android) and [d2r-mobile](https://github.com/jhaizhou-ops/d2r-mobile).
+
+### Cherry Native contributors and testers
+
+[MRBHS](https://github.com/MRBHS), [Mrppkk](https://github.com/Mrppkk), [godfish523-crypto](https://github.com/godfish523-crypto), [TGffxi](https://github.com/TGffxi), [halasik3](https://github.com/halasik3), [trypixar-cloud](https://github.com/trypixar-cloud), [3decker](https://github.com/3decker), [Thudham](https://github.com/Thudham), [Felipemon00](https://github.com/Felipemon00), [RianGouveia](https://github.com/RianGouveia), [pume123456-cmd](https://github.com/pume123456-cmd), [izzat12312](https://github.com/izzat12312), [Jacky7890](https://github.com/Jacky7890), [Swieteen](https://github.com/Swieteen), [betojozpk-dotcom](https://github.com/betojozpk-dotcom), [dazziboo-ctrl](https://github.com/dazziboo-ctrl), [xxxnas](https://github.com/xxxnas), [viva-dany-lgtm](https://github.com/viva-dany-lgtm), [DrMarte-67](https://github.com/DrMarte-67), [Varyag1915](https://github.com/Varyag1915), [Gediael1](https://github.com/Gediael1), [BLUNOXD](https://github.com/BLUNOXD), [MadDevilBR](https://github.com/MadDevilBR), [Dasvin96](https://github.com/Dasvin96), [1of1script-1](https://github.com/1of1script-1)
 
 ### Banana Native contributors
 
@@ -371,7 +418,7 @@ Cherry Native exists thanks to these projects and the people behind them:
 ## License
 
 The Android app is **GPL-3.0-or-later** as a whole, as are Banana Native and Peanuts Native it is built from
-([android/NOTICE.md](android/NOTICE.md)). nxnative's own files keep their MIT licence ([LICENSE](LICENSE)); third-party
-code keeps its own ([dm/third_party](dm/third_party/README.md)).
+([android/NOTICE.md](https://github.com/skoghostz/cherry-native/blob/main/android/NOTICE.md)). nxnative's own files keep their MIT licence ([LICENSE](https://github.com/skoghostz/cherry-native/blob/main/LICENSE)); third-party
+code keeps its own ([dm/third_party](https://github.com/skoghostz/cherry-native/blob/main/dm/third_party/README.md)).
 
 Only use games you own.

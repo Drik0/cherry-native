@@ -4,7 +4,7 @@
 #include "companion_image.h"
 
 enum { LAYERS = 2 };   // the spec's package, then the container's base
-typedef struct { romfs_img *m; const img_ent *e; const uint8_t *z; } handle_t;   // z: the decompressed bytes a zstd entry's open holds (nup_z_get), else NULL
+typedef struct { romfs_img *m; const img_ent *e; int z; } handle_t;   // z: a compressed entry, opened with nup_z_open
 struct companion_image {
     romfs_img *layer[LAYERS];
     int nlayers;
@@ -57,7 +57,7 @@ companion_image *companion_image_open(const char *spec) {
 
 void companion_image_close(companion_image *n) {
     if (!n) return;
-    for (int i = 0; i < n->nh; i++) if (n->h[i].e && n->h[i].z) nup_z_put(n->h[i].m, n->h[i].e->a);
+    for (int i = 0; i < n->nh; i++) if (n->h[i].e && n->h[i].z) nup_z_close(n->h[i].m, n->h[i].e->a);
     for (int i = 0; i < n->nlayers; i++) romfs_image_close(n->layer[i]);
     free(n->h); pthread_mutex_destroy(&n->lock); free(n);
 }
@@ -69,16 +69,16 @@ static int companion_image_romfs_open(void *user, const char *path, uint64_t *si
         if (k < 0) continue;
         const img_ent *e = &m->e[k];
         if (!e->type) return -1;   // a directory (the lower layer cannot hold a file under a name the upper layer gives a directory)
-        const uint8_t *z = NULL;
+        int z = 0;
         if (e->flags & IMG_ENT_ZSTD) {
             char why[200] = "";
-            if (!(z = nup_z_get(m, e->a, why, sizeof why))) { LOG("[RED] companion romfs %s: cannot decompress it (%s)", path, why); return -1; }
+            if (!(z = nup_z_open(m, e->a, why, sizeof why))) { LOG("[RED] companion romfs %s: cannot decompress it (%s)", path, why); return -1; }
         }
         pthread_mutex_lock(&n->lock);
         int h = -1;
         for (int i = 0; i < n->nh; i++) if (!n->h[i].e) { h = i; break; }
         if (h < 0) {
-            if (n->nh == n->cap) { int cap = n->cap ? n->cap * 2 : 64; handle_t *g = realloc(n->h, sizeof *g * (size_t)cap); if (!g) { pthread_mutex_unlock(&n->lock); if (z) nup_z_put(m, e->a); return -1; } n->h = g; n->cap = cap; }
+            if (n->nh == n->cap) { int cap = n->cap ? n->cap * 2 : 64; handle_t *g = realloc(n->h, sizeof *g * (size_t)cap); if (!g) { pthread_mutex_unlock(&n->lock); if (z) nup_z_close(m, e->a); return -1; } n->h = g; n->cap = cap; }
             h = n->nh++;
         }
         n->h[h].m = m; n->h[h].e = e; n->h[h].z = z;
@@ -103,7 +103,7 @@ static int64_t companion_image_romfs_read(void *user, int handle, uint64_t off, 
     if (off >= x.e->b) return 0;
     if (len > x.e->b - off) len = x.e->b - off;
     if (!len) return 0;
-    if (x.z) { memcpy(buf, x.z + off, (size_t)len); return (int64_t)len; }
+    if (x.z) { char why[200] = ""; if (nup_z_read(x.m, x.e->a, off, buf, (size_t)len, why, sizeof why)) return (int64_t)len; LOG("[RED] companion romfs: cannot read a compressed file: %s", why); return -1; }
     if (!romfs_image_read(x.m->fd, buf, (size_t)len, (off_t)(x.e->a + off))) return -1;
     return (int64_t)len;
 }
@@ -113,7 +113,7 @@ static void companion_image_romfs_close(void *user, int handle) {
     pthread_mutex_lock(&n->lock);
     if (handle >= 0 && handle < n->nh && n->h[handle].e) { x = n->h[handle]; memset(&n->h[handle], 0, sizeof n->h[handle]); }
     pthread_mutex_unlock(&n->lock);
-    if (x.z) nup_z_put(x.m, x.e->a);
+    if (x.z) nup_z_close(x.m, x.e->a);
 }
 
 // The children of a directory: the upper layer's, then the lower layer's that the upper does not name. 1 when any layer has the directory

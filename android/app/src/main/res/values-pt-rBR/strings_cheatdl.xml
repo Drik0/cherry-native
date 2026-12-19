@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cheat_dl">Baixar cheats</string>
+    <string name="cheat_dl_note">Das bases da comunidade, para a sua versão</string>
+    <string name="mod_dl">Baixar mods</string>
+    <string name="mod_dl_note">Do GameBanana, prontos para instalar</string>
+    <string name="cheat_dl_source">Cheats baixados</string>
+    <string name="cheat_dl_looking">Procurando cheats para %1$s…</string>
+    <string name="cheat_dl_unreadable">Não foi possível ler os cheats baixados. Nada foi adicionado.</string>
+    <string name="dl_offline">Sem conexão</string>
+    <string name="dl_offline_note">O site não respondeu. Verifique a conexão e tente de novo.</string>
+    <string name="cheat_dl_none">Nenhum cheat encontrado</string>
+    <string name="cheat_dl_none_note">As bases de cheats ainda não têm nada para este jogo. Você ainda pode adicionar um arquivo seu.</string>
+    <string name="cheat_dl_none_s2">As bases de cheats ainda não têm cheats de Switch 2. Os da versão de Switch 1 não funcionam aqui: o código é diferente. Você ainda pode adicionar um arquivo feito para a versão de Switch 2.</string>
+    <string name="cheat_dl_other">Ainda não há cheats para a sua versão (%1$s). As bases têm para: %2$s. Um cheat só funciona na versão exata para a qual foi feito, por isso nenhum foi adicionado.</string>
+    <string name="mods_add_title">Adicionar cheats ou mods</string>
+    <string name="mod_dl_title">Mods do GameBanana</string>
+    <string name="mod_dl_looking">Procurando mods para %1$s…</string>
+    <string name="mod_dl_none">Nenhum mod encontrado</string>
+    <string name="mod_dl_no_game">O GameBanana não tem página para %1$s. Você ainda pode adicionar um zip ou uma pasta sua.</string>
+    <string name="mod_dl_none_note">O GameBanana não tem mod de %1$s que este app consiga instalar (um zip com pastas romfs, exefs ou cheats).</string>
+    <string name="mod_dl_only_code">Os mods que o GameBanana tem para %1$s mudam o código do jogo, o que o app ainda não aceita em jogos de Switch 2.</string>
+    <string name="mod_dl_none_search">Nenhum mod de %1$s com essas palavras pode ser instalado aqui.</string>
+    <string name="mod_dl_none_yet">Nada aqui pode ser instalado. Há mais mods para procurar.</string>
+    <string name="mod_dl_page_only">7z ou RAR, só na página</string>
+    <string name="mod_dl_search">Buscar</string>
+    <string name="mod_dl_search_hint">Palavras no nome do mod</string>
+    <string name="mod_dl_more">Mostrar mais</string>
+    <string name="mod_dl_open">Abrir página</string>
+    <string name="mod_dl_get">Baixar</string>
+    <string name="mod_dl_archive">Este mod vem em 7z ou RAR, que o app não abre. Baixe na página dele, transforme em zip e adicione o zip em “Um arquivo”.</string>
+    <string name="mod_dl_confirm">Por %1$s, no GameBanana. Download: %2$s.\n\nSeu jogo está na versão %3$s. O GameBanana não informa para qual versão cada mod é: veja a página dele se o jogo não abrir ou o mod não aparecer.\n\nMods são feitos por jogadores. Desligue o mod se der problema.</string>
+    <string name="mod_dl_getting">Baixando %1$s…</string>
+    <string name="mod_dl_failed">O download falhou (%1$s). Nada foi instalado.</string>
+    <string name="mod_dl_space">Precisa de cerca de %1$s livres para baixar e extrair.</string>
+    <string name="save_backup_failed">Não foi possível fazer backup do seu save antes do primeiro início depois de uma atualização ou troca de pacote: %1$s</string>
+    <string name="mods_build_not_ready">O build com mods não está pronto</string>
+</resources>

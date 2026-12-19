@@ -38,6 +38,11 @@ final class Pack {
         File f = new File(dir, rel);
         return f.isDirectory() ? f : null;
     }
+    /** The game's own copies of the files a variant's overlay replaces (pack_android.py romfs-orig, beside it): what a mod's copy is merged against (VariantMerge); null for none */
+    File variantOriginals(String name) {
+        File r = variantRomfs(name), f = r == null ? null : new File(r.getParentFile(), "romfs-orig");
+        return f != null && f.isDirectory() ? f : null;
+    }
     // PEANUTS end
     // A pack of program n > 0 of a dump folder (pack_android.py --program; a Switch 2 Edition's program 1, updates/<v>/program/1/): which program, its application (the save and the add-ons
     // are the application's) and each program index's RomFS (the host's DM_ROMFS_PROGRAM_<i>: 0 is the game's, the edition mounts it as "conorig"). 0 / "" / empty otherwise
@@ -260,6 +265,11 @@ final class Pack {
                 }
             }
             if (inputs.equals(st.get("inputs"))) return null;
+            // 350: a profile shipped without shader tables (shaderTotal 0; PackService.adoptSplitTables takes the dump's split tables as its own) has its digest baked
+            // from the missing tables, which no library made from a dump can carry: Elden Ring's finished Prepare failed final validation ("previous pack retained").
+            // Its library is current when its stamp names this game (the shaders step stamps it from the adopted tables)
+            if (prof != null && prof.shaderTotal == 0 && st.get("inputs") != null && !st.get("inputs").isEmpty()
+                    && (st.get("game") == null || titleId.equalsIgnoreCase(st.get("game")))) return null;
             return "The pack's shader library was built from other shader tables (inputs " + st.get("inputs") + ") than this app's (" + inputs
                     + "): its shaders need making again.";
         }

@@ -17,6 +17,20 @@ int main(void) {
     CHECK(wbf_follows(1, 1, 1, 10, 12) == 0, "re-uploaded while a newer copy-back is queued: the GPU's latest write would be lost");
     CHECK(wbf_follows(1, 1, 0, 0, 12) == 0, "re-uploaded though no copy-back ever ran (the storage never held the GPU's content)");
     CHECK(wbf_follows(1, 0, 0, 10, 12) == 0, "a block-linear texture the GPU wrote was re-uploaded from its storage");
+    // A GPU write drops the last copy-back's fence whether or not a copy-back is queued for it. DM_VK_TILED_WB off, GPU write, on: the one-GOB block-linear texture's
+    // earlier fence stood, and its stale storage was taken as the image
+    {
+        uint64_t f = 10;   // a copy-back ran at fence 10, the GPU is past it: the storage is the image
+        CHECK(wbf_follows(1, 1, 0, f, 12) == 1, "a texture whose copy-back has run ignored the CPU's later writes");
+        f = wbf_fence_after_write(f);   // switch off: a GPU write queues no copy-back
+        CHECK(wbf_follows(1, 0, 0, f, 12) == 0, "switch off: a GPU-written texture followed its storage");
+        CHECK(wbf_follows(1, 1, 0, f, 12) == 0, "off, GPU write, on: the earlier copy-back's fence made the stale storage the image");
+        f = wbf_fence_after_write(f);   // switch on: the next GPU write queues a copy-back, recorded at fence 13
+        CHECK(wbf_follows(1, 1, 1, f, 12) == 0, "followed its storage while the write's copy-back was queued");
+        f = 13;
+        CHECK(wbf_follows(1, 1, 0, f, 12) == 0, "followed its storage before the write's copy-back ran on the GPU");
+        CHECK(wbf_follows(1, 1, 0, f, 13) == 1, "the write's copy-back ran and the texture still ignored the CPU's writes");
+    }
     // The scan that a copy-back wait asks for visits only the waiting images; a full scan visits all. Walking every live image each frame for the wait cost Mario Kart World
     // 20-34 ms of texture prepare a frame (0.5-4 ms with the switch off)
     CHECK(wbf_visit(1, 0) == 1, "a full scan skipped an image that was not waiting");

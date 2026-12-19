@@ -11,7 +11,7 @@ Rows appear only when the game's profile has them. If this app has no profile fo
 ### Game language
 - **What it does:** the language the game starts in. **Phone's language · …** (the default) follows the phone when the game offers that language, else English (US); or pick one of the game's own languages. The list is the game's own.
 - **When to toggle:** if the game shows the wrong language, or you want it in another one.
-- **Default:** the phone's language.
+- **Default:** the phone's language, or the **Console language** when one is set: Settings > Console > **Console language** picks the language every game starts in, and a game's own Game language still wins over it.
 
 ### Time of day
 - **What it does:** for a game whose day and night cycle follows its clock, **Pick a date and time…** gives the game that time at its next start, or **The phone's clock** (default). The phone's own clock is never changed. It is one setting for the app, in Settings > System as well as on the game's page.

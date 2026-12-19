@@ -67,13 +67,15 @@ def guest_vulkan_main(g, main_id):
     another build: the error names the version of the profile's build row with that main"""
     vk = g.values('guest_vulkan')   # SPIR-V from RomFS files (Hades): the main build alone identifies the guest Vulkan build
     if not vk: return None
-    if len(vk) != 1 or len(vk[0]) != 1 or not vk[0][0]: raise Error('guest_vulkan does not name one main build')
-    want = vk[0][0]
-    if main_id != want:
-        vers = [f'{b["display"]} ({v})' for v, b in g.builds().items() if b.get('main') == want]
-        raise Error(f'{g.get("name", "this game")} {GUEST_VULKAN_ONLY} version {" or ".join(vers) or "of main build " + want}; '
+    # 350: the row may name several main builds (Super Mario Galaxy 1 and 2: the base game's and each update's), as the launcher reads it
+    # (Profile.guestVulkanRuns); a row of one build stays as it was. GitHub issue #10: "does not name one main build" for every Galaxy pack
+    want = [b for row in vk for b in row if b]
+    if len(vk) != 1 or not want: raise Error('guest_vulkan names no main build')
+    if main_id not in want:
+        vers = [f'{b["display"]} ({v})' for v, b in g.builds().items() if b.get('main') in want]
+        raise Error(f'{g.get("name", "this game")} {GUEST_VULKAN_ONLY} version {" or ".join(vers) or "of main build " + " or ".join(want)}; '
                     f'the main build packed here is {main_id or "none"}, so this version cannot be played: build the game with that version')
-    return want
+    return main_id
 # PEANUTS end
 
 
@@ -1012,6 +1014,7 @@ def rewrite_variants(py, srcs, out, g, in_process=False, modded=(), xmod=None): 
 VK_BUILD = REPO / 'dm/gfx/tools/vk_android_build.py'
 VK_BUILD_WIN = REPO / 'dm/gfx/tools/vk_android_win.py'   # vk_android_build.py with what Windows needs put around it (that file's header)
 SPLIT = REPO / 'dm/gfx/tools/shader_split.py'
+AOC_SEP = '\x1f'   # shader_split.py's LIST_SEP, between its add-on roots: a path may hold a comma
 VK_LIB, VK_PREFIX = 'dmsh_vk.lib', 'v-'   # dmsh_abi_vk.h DMSH_VK_LIB_FILE / DMSH_VK_DIR_PREFIX
 
 
@@ -1197,7 +1200,13 @@ def collected_nros(work):
     return d if (d / 'nro.tsv').is_file() and (Path(work) / 'android-nro.key').is_file() else None
 
 
-def split_shaders(a, g, vdir, pkg, parts=None, aoc=(), nros=None):   # parts: the version's (romfs, exefs) when they are not vdir's own (pack_dump.version_part); aoc: add-on RomFS roots to split too; nros: collected_nros
+def indexed_aoc(dlc, app):
+    """[(index, RomFS root)] of the add-ons pack_dump.scan gives (dlc), in title ID order: each one's index for the program app (pack_dump.dlc_index, the
+    application's add-ons whichever program is packed), as pack.tsv's aoc rows name it and as the split must tag its files (aoc/<index>/...)"""
+    return [(pack_dump.dlc_index(tid, app), p) for tid, p in sorted(dlc.items())]
+
+
+def split_shaders(a, g, vdir, pkg, parts=None, aoc=(), nros=None):   # parts: the version's (romfs, exefs) when they are not vdir's own (pack_dump.version_part); aoc: add-ons to split too, (index, RomFS root) pairs (indexed_aoc); nros: collected_nros
     """The Switch shader package from the dump, as the phone's split step makes it (the version's romfs and main, android/app PackService "split"): shader_split.py into
     <pkg> (written beside it, then renamed, so a stopped split leaves no half package). Its tables go beside the package. The library is the profile's (its shader_map.tsv
     decides what is built, and vk_android_build.py finds each of its shaders in the package by key), so the split must hold every shader of the profile's map: one that
@@ -1213,8 +1222,10 @@ def split_shaders(a, g, vdir, pkg, parts=None, aoc=(), nros=None):   # parts: th
     if (ooz := env.get('DM_OODLE_OOZ')) and not (g.dir / 'shader_map.tsv').is_file():
         raise Error(f'DM_OODLE_OOZ is set ({ooz}), and the profile {g.id} has no shader_map.tsv to check the ooz decoder\'s output against: this game\'s shaders are not decoded with it')
     # a program n > 0 (--program) keeps its shaders in the application's add-ons: a Switch 2 Edition's NVN2 archives are in its add-on (Wonder's 010015100B515001)
+    # each add-on as <index>=<root>, joined by shader_split.py's LIST_SEP: every root here ends in romfs (<file>.nup:addon/<title ID>/romfs, dlc/<title ID>/0/romfs),
+    # and the split named an add-on by its root's own name, so all of them were aoc/romfs/... and a profile's shader_files.tsv (aoc/<index>/...) was not split targeted
     r = subprocess.run([py, str(SPLIT), str(rd), str(ed / 'main'), str(tmp / 'pkg'),
-                        *[str(tmp / f) for f in ('shader_map.tsv', 'shader_facts.tsv', 'shader_pairs.tsv', 'pso_pairs.tsv')], *([','.join(map(str, aoc))] if aoc else [])], env=env)
+                        *[str(tmp / f) for f in ('shader_map.tsv', 'shader_facts.tsv', 'shader_pairs.tsv', 'pso_pairs.tsv')], *([AOC_SEP.join(f'{i}={p}' for i, p in aoc)] if aoc else [])], env=env)
     if r.returncode: raise Error(f'shader_split.py exit code {r.returncode}')
     if not map_keys(tmp / 'shader_map.tsv') and not no_nvn_shaders(g): raise Error(empty_split(g, rd, tmp))   # PEANUTS: no shader read is a failure, not an empty library
     ver = getattr(a, 'pack_ver', None)   # PEANUTS: the dump's version (main), for the shaders only another listed version has (may_lack)
@@ -1598,7 +1609,7 @@ def main():
         place_cheats(g, out)
         # PEANUTS(upstream-candidate): pass DLC RomFS directories for program 0 as well as program n > 0 (e.g. Snowdrop DLC .sdfdata shader slices)
         guest_vk = verified_guest_bank(g, out, ids.get('main'))  # PEANUTS: verify before omitting the NVN translation.
-        shaders = None if guest_vk or a.no_shaders else pack_shaders(a, g, work, out, vdir, (conorig, exe) if a.program else (romfs, exe), list(dlc.values()))
+        shaders = None if guest_vk or a.no_shaders else pack_shaders(a, g, work, out, vdir, (conorig, exe) if a.program else (romfs, exe), indexed_aoc(dlc, app))
         scenes = scene_overlays(g, romfs, out)
         ready = variant_overlays(g, romfs, out, ids)   # PEANUTS: complete variants and their game data (pack.tsv variant rows)
         ui = ui_overlay(g, romfs, out)
@@ -1608,7 +1619,7 @@ def main():
                 # PEANUTS: a module a mod supplies is listed as mod_build, not build: the launcher compares every build row with the game's own file of that name
                 # (BuildCheck.build), which an added module does not have and a replaced one differs from, and would refuse to start the pack
                 ('modules', ' '.join(mods)), *[('mod_build' if m in mod_exefs else 'build', f'{m}={ids[m]}') for m in mods], ('romfs', rel(romfs)),
-                *[('aoc', f'{pack_dump.dlc_index(tid, app)}\t{rel(p)}') for tid, p in sorted(dlc.items())],
+                *[('aoc', f'{i}\t{rel(p)}') for i, p in indexed_aoc(dlc, app)],
                 # program n > 0: which program it is, the application (its save and add-ons), and each program index's RomFS (DM_ROMFS_PROGRAM_<i>: 0 is the game's, "conorig")
                 *([('program', str(a.program)), ('application', f'{app0:016X}'), ('romfs_program', f'0\t{rel(conorig)}'), ('romfs_program', f'{a.program}\t{rel(romfs)}')] if a.program else []),
                 *([('program', str(nup_program)), ('application', f'{app0:016X}'), ('romfs_program', f'{nup_program}\t{rel(romfs)}')] if nup_program else []),   # PEANUTS: a .nup of program N: its save and add-ons are the application's

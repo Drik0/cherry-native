@@ -439,6 +439,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Found on:** [Octopath Traveler 0](../../dm/games/01005270232F2000/README.md): 10,324 unique shaders (1,457 vertex, 6,346 pixel, 2,521 compute); vertex and pixel shaders combine per draw, so every vertex shader is paired with the single-stage cover. Bindings: separate textures and samplers, as Engage's (`0x168` / `0x568`); 61 vertex shaders pick a texture slot at run time (profile key `tex_dyn_slots`, [Texture slots picked at run time](#texture-slots-picked-at-run-time)), 2,084 shaders do atomics on buffer images ([Image atomics](#image-atomics)).
 - **Note:** 16 compute shaders do atomics on a 3D `r32ui` image, all Unreal's paged global distance field (`GlobalDistanceFieldCompositeObjects.usf:CompositeObjectsIntoPagesCS`), which the mobile renderer does not dispatch (none in any run). They build since image atomics are native ([Image atomics](#image-atomics)).
 
+### Small archive records abort the streaming decoder during shader discovery
+
+- **Symptom:** A search for inline shaders can stop in the game's decoder on a small record, before reaching the actual shader table.
+- **Cause:** Unmarked metadata can look like a compressed row even when the declared output cannot hold a shader.
+- **Fix:** Before probing an unmarked row with the game decoder, require room for the length fields, aligned code and control prefix. Marked streams still go through the decoder. An invalid row in an established shader table still fails the split.
+- **Check:** `test_split_shared` puts a 256-byte record claiming 259 bytes of output before a real table and checks invalid rows on either side of a valid shader.
+- **Found on:** [Yoshi and the Mysterious Book](../../dm/games/0400245021D2C000/README.md#found-on-this-game). The reported sizes reproduce the abort with a test decoder. The log does not identify the original caller.
+
 ### Unreal Engine 4.27 shader code archives (LZ4)
 
 - **How it is stored:** the desktop renderer's `ShaderArchive-Global-SF_GLSL_SWITCH.ushaderbytecode` (1,764 shaders) and `ShaderArchive-DOLL_Chunk0-SF_GLSL_SWITCH.ushaderbytecode` (63,185), stored in the pak: the same version 2 archives and the same `LSLG` records as [Unreal Engine 5's](#unreal-engine-5-shader-code-archives-oodle), but every shader is an LZ4 block (the first bytes are LZ4 tokens followed by `LSLG`; LZ4 is Unreal's default shader compression since 4.26).
@@ -458,6 +466,38 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Cause:** Unreal Engine 5.6 on the Switch 2 keeps the handle of every image a compute shader writes in the game's first uniform buffer, `c[3]` (bank 3), one 32-bit word each, and the shader reads it there, as `TEX_UBO`'s textures. The translator took the bank of a SULD's or SUST's handle (`ATexHandle`) but refused SUATOM and SURED with another bank than 2, and the Android ABI had no kind for an image named by a uniform buffer: `decode_tex` reads bank 2's image slots only.
 - **Fix:** three parts. The translator passes the bank on for SUATOM and SURED as for SULD and SUST (`InstEmitAmpereMem.cs` `ASuatom` / `ASured`, `InstEmitSurface.cs` `EmitSuatom` / `EmitSured`; upstream nxnative does the same). The library build files `<stage>_i<type>_cb<3..16>_<handle>` as `IMG_UBO` (`vk_android_build.py` `ubo_img`: uniform slot bank − 3, byte offset the handle's word × 4; flags `ATOMIC` and `RW` as `IMG`'s). The replay reads the handle at bind time and binds the storage image of its texture ID with the pool base, as `TEX_UBO` and upstream's Metal `IMGU` do (`vka_bind.c`). The kind moves `DMSH_VK_ABI`; the previous ABI is a row of `vka_abi_compat.h` with no differences, since none of its libraries holds the kind, so they keep playing until their update.
 - **Found on:** [Orbitals](../../dm/games/040032B023CA4000/README.md): 1,034 compute shaders refused (1,006 SUATOM, 28 SURED), 2,871 bindings with no slot in 2,820 compute, 50 pixel and 1 vertex shader (handles at `c[3]` words 0 to 0xE). With the fix, 7,044 `img_ubo` bindings and no binding without a slot.
+
+### Images picked at run time on the Vulkan replay
+
+- **Symptom:** the Android library build lists `IMG cp_i2d_cb0_40000000_` under `shaders with a binding whose slot was not decoded`, or fails with `Metal image atomics require a statically resolved image handle` or an Ampere opcode 0xf97 that is not implemented. What those compute shaders write is lost.
+- **Cause:** the shader loads the image handle from a storage buffer. The translator gave such an image an array of 32 slots, which the replay bound as null, clamped the texture ID to 31, and refused atomics on it. The formatted load and store with the handle in a uniform register (0xf97, 0xf9b) were missing.
+- **Fix:** every image but a buffer image indexes a table of 65,536 by its texture ID, atomics included (`BindlessElimination.cs` `NvnImagePoolLength`; after upstream nxnative's image pool). The library files it as `IMG_POOL`: set 1 binding 2, the table the replay already wrote at each image registration. Once such a shader is bound, the registered images are made when their slot is written, and before the dispatch for those registered since (`vka_tex.c` `vka_tex_img_pool_use`). Past `DM_VK_IMG_POOL_MB` (default 768) only images whose ID stands in the first 64 KiB of a storage buffer of the dispatch are made. The kind moves `DMSH_VK_ABI`.
+- **Limits:** buffer images keep the old arrays. A float image declaration is not retyped for an integer image here, as a slot's binding is. Not yet run on a device.
+- **Check:** `dm/gfx/tests/test_dmsh_image_pool.py`, `test_android_img_ubo.py` (`ImgPool`), `t_android_shlib`.
+- **Found on:** [The Witcher 3](../../dm/games/040012F028BC2000/README.md): 166 arrays in 161 compute shaders.
+
+### The shader's own constants taken for a storage buffer's address
+
+- **Symptom:** the Android library build lists `SBUF fp_s0` (`vp_s0`, `cp_s2`) under `shaders with a binding whose slot was not decoded`: the buffer has no slot and reads 0.
+- **Cause:** the shader adds a word of its own constants (`c[1]`) to an address from the push constants (`c[24]`). With two constant buffer sources, the translator took the second, the `c[1]` word, for the base.
+- **Fix:** `c[1]` supplied by the shader package never holds a base (`GlobalToStorage.cs` `CanHoldBaseAddress`; after upstream nxnative). The base is then the `c[24]` address, an `sbuf_ubo` binding.
+- **Check:** `dm/gfx/tests/test_dmsh_c1_base.py`.
+- **Found on:** [The Witcher 3](../../dm/games/040012F028BC2000/README.md): about 1,760 shaders, most of them pixel shaders.
+
+### Size queries on a pooled separate image loaded it as a combined one
+
+- **Symptom:** `spirv-val failed` on an `OpLoad` whose result type does not match the pointer, in shaders that gather with an offset or fetch from a texture picked at run time.
+- **Cause:** the translator adds its own size query (`TexturePass.cs`), which names the texture but no sampler, so the SPIR-V generator took the separate image for a combined one. SPIRV-Cross accepts it.
+- **Fix:** such a query loads the image as it is declared (`Instructions.cs` `GenerateQueryImageLoad`).
+- **Found on:** [The Witcher 3](../../dm/games/040012F028BC2000/README.md): 24 compute shaders.
+
+### Halfword task payloads and the mesh primitive ID
+
+- **Symptom:** `NotSupportedException` for task memory modes 0x3400 and 0xb400, or `mesh_facts` refuses a system value output, in task and mesh programs.
+- **Cause:** only whole words of the task payload were translated, and the per-primitive output `gl_PrimitiveID` was not known.
+- **Fix:** a halfword load extracts its half, and a store changes its half with an atomic AND and OR (`InstEmitAmpereMesh.cs`). `gl_PrimitiveID` is a per-primitive built-in of the mesh stage and of the pixel shader that reads it (`SpirvMeshEntry.cs`, `vk_android_spv.py`). A device without `VK_EXT_mesh_shader` still refuses these mesh shaders.
+- **Check:** `dm/gfx/tests/test_dmsh_ampere_mesh.py`.
+- **Found on:** shaders in [The Witcher 3](../../dm/games/040012F028BC2000/README.md)'s RomFS: 31 task and 31 mesh programs.
 
 ### An image write's coordinate lost by promote_locals
 
@@ -1004,6 +1044,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Fix:** `AMufu` in `InstEmitAmpereAlu.cs` (upstream seedds/nxnative c8521eeb, in this tree's translator since the upstream translator port).
 - **Found on:** [Splatoon Raiders](../../dm/games/0400380020056000/README.md): 10 compute shaders of `agl_ndsr.pck`.
 - **Check:** `DMSH_TEST_XLATE=<translator> python3 dm/gfx/tests/test_dmsh_ampere_mem.py` (`MufuF16`).
+
+### Ampere vertex shaders stop at AL2P
+
+- **Symptom:** Translation stops at opcode `0x920` when a vertex shader indexes an attribute.
+- **Cause:** The decoder recognized AL2P but the emitter had no handler for the attribute address.
+- **Fix:** Add the attribute byte offset to the source register and write the result through the normal destination path. A zero source gives the offset alone.
+- **Check:** `test_dmsh_ampere_mem.AttributeAddress` exercises both register and zero bases.
+- **Found on:** Metroid Prime 4: Beyond, Switch 2 Edition. The instruction reproduces independently. The failure count alone cannot identify an instruction.
 
 ### Ampere jump tables read past their end
 
@@ -1907,6 +1955,13 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Cause:** A shared vertex shader can be paired with different pixel shaders across game updates. Expanding those pairs against the whole profile restored keys the split had already verified belonged to another version.
 - **Fix:** general: both packers (`pack_android.py` `pack_shaders`, the launcher's `PackService`) write the keys the dump lacks to a file and pass it as `DMSH_VK_ABSENT_FILE`; `vk_android_build.py` expands the vertex/pixel pairs over the profile's other keys only (`vk_android_delta.py` `package_keys`) and still checks every record it builds in the package. Tests: `test_android_shader_delta.py` (the three splits below, a pixel shader that is lacking does not take its sibling with it), `test_pack_android_shader_work.py`. `vk_android_build.py` and `vk_android_delta.py` are Vulkan chain files: `DMSH_VK_CHAIN` moves (`DMSH_VK_ABI` does not).
 - **Found on:** [Super Mario Bros. Wonder](../../dm/games/010015100B514000/README.md#shaders) 1.2.1 and [Mario Kart 8 Deluxe](../../dm/games/0100152000022000/README.md#files-and-shaders) 4.0.0 and 4.0.1, on an AYN Thor in Peanuts Native (12,817 and 29,650 shaders built).
+### Shader translation reports only a count and offers an ineffective retry (Android)
+
+- **Symptom:** Details says two shaders failed. Try anyway repeats the stop for a generated profile.
+- **Cause:** The last error replaced the stage and shader keys. The generated profile enforces complete coverage at launch, even if an earlier step allowed Try anyway.
+- **Fix:** Report up to two examples per failed stage and keep bounded examples with the total. Only offer a partial shader library on the profile path that accepts it.
+- **Check:** `PrepareTextJvmTest` and `test_android_preparetext` cover the copied failure and the two profile paths.
+- **Found on:** Metroid Prime 4: Beyond, Switch 2 Edition and The Legend of Zelda: Breath of the Wild. Neither report includes the individual compiler errors.
 
 ### A library with failed shaders passed as finished (Android)
 
@@ -2030,3 +2085,102 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Fix:** general (`vka_shader.c`, `hle_nvn.c`, `shader_layer.py`, `LayerWatch`, `LayerService`). `DM_VK_LAYER` (default on): the host copies each stage's control section at `nvnProgramSetShaders` (+1.3 KB a program) and, for a program with a missing shader, writes the stages as requests under `$DM_TEMP/shader_layer/req/`; the packer's process builds them with the same chain into a layer library the host maps when it appears and resolves the skipped programs again. The prepared library is never changed and its entries win; no chain version, profile input or player cache changes, so old libraries stay usable. `DM_VK_LAYER=0` returns to skipped draws. Details: [Shaders the library lacks](../../android/SHADERS.md#shaders-the-library-lacks).
 - **Open:** the watcher stops asking after 5 runs that settle nothing (a packer killed under battery or RAM-saver limits) and clears its label; build time on the phone while a game runs, frame pacing and heat during it; a Maxwell control section is not copied (list only).
 - **Found on:** [Pokémon Pokopia](../../dm/games/0400A3A01EE4C000/README.md) (faked misses with `DM_VK_LAYER_DROP`).
+
+### Patch paks that delete files
+
+- **Symptom:** the split of an Unreal game with an update stops on the update's pak with `incomplete full directory index (…)` or an entry at `-0x80000000`, and none of the update's shaders are read.
+- **Cause:** a version 11 patch pak lists the files the update removes in its full directory index with the location `INT32_MIN`. Read as an entry offset, one such record discards the whole pak.
+- **Fix:** general (`uepak.py` `Pak`, `pak_libraries`, `ue_legacy_jobs`). Deletion records go into `Pak.deleted`; a later pak's deletion hides the older mounted file, and the patch's other files are read as usual.
+
+### Unreal pak versions 5, 6, 7 and 9
+
+- **Symptom:** the split stops with `pak version 6, only 4, 8 and 11 are read` (or 5, 7 or 9).
+- **Cause:** those versions were not read. Version 5 keeps the short footer and full index entries of version 4 but measures compression block offsets from the entry instead of the start of the file. Version 6 has compact entries (no hash, fixed 64 KiB blocks, an 18-byte header in front of the data); 7 keeps version 4's index; 9 adds a frozen-index flag before the method names and may store its index frozen (a memory image of the index).
+- **Fix:** general (`uepak.py` `footer`, `Pak`, `frozen_index`). Version 5 checks for shader archives before assuming inline shaders. Version 6 also gets the inline shaders of Unreal Engine 4.20 games (standalone Oodle records in the cooked packages); compressed members of version 9 paks are decoded before their shader tables are read.
+
+### Prepare decodes Oodle with a native decoder first
+
+- **Symptom:** the split of an Oodle-compressed game spends most of its time waiting on the archive decoder service (the game's own decoder, run as guest code in `:oodle`).
+- **Cause:** every stream went through the guest decoder.
+- **Fix:** general (`ooz_split.py`, `android_oodle.py`, `shader_split.py`, `OodleService.serveNative`, `dm/third_party/ooz`). The phone's split first decodes with `libunoodle.so` (`DM_OODLE_OOZ_LIB`), a native decoder built from ooz. Its result is published only when the split's tables match the profile's; a refused stream, a decoder that stops, or a table mismatch runs the split once more with the game's own decoder (so a late mismatch can add a whole split). A damaged stream therefore still reaches the game's decoder.
+
+### Leviathan backward matches on arm64
+
+- **Symptom:** after a native Leviathan decode, `shader 0 is neither an LSLG record nor an NVN2 one`; the decoded bytes have the right length but their control bytes repeat every eight bytes.
+- **Cause:** Leviathan keeps backward match distances in `size_t` and adds them to a pointer; clang's optimizer assumes that addition does not wrap.
+- **Fix:** general (`dm/third_party/ooz/CMakeLists.txt`). The decoder is compiled with `-fwrapv -fno-strict-overflow`.
+
+### NVN2 stage constants and wide image reductions
+
+- **Symptom:** an NVN2 pixel shader fails to translate a load from `c[29]`, or Vulkan validation rejects an `OpImageTexelPointer` on an `Rg32ui` image.
+- **Cause:** the translation job omitted the graphics stage bank and the second compute block size. Replay retained only one block per bind point. Separately, a wide reduction is encoded as two operations on a two-channel image, which cannot be used for those image atomics.
+- **Fix:** `dmsh_build.py` supplies the stage bank or both compute lengths. Replay keeps the shared and stage blocks separate and reads pushed handles from the appropriate range. `vk_android_spv.py` converts only matched, discarded unsigned min or max pairs to a single 64-bit reduction. Vulkan requires 64-bit image atomics and a compatible storage view.
+- **Found on:** [PRAGMATA](../../dm/games/0400C76024710000/README.md). The reported failure classes have synthetic tests. Other translation failures may remain.
+
+### Ray modules in Unreal shader archives
+
+- **Symptom:** discovery stops on an unsupported shader frequency such as 8.
+- **Cause:** a mixed archive can also contain ray modules outside the graphics and compute stage set.
+- **Fix:** `shader_split.py` reports and omits a framed, nonempty module only when both the Unreal ray frequency and NVN2 stage byte 8 agree. Keep the original archive indices. Empty or contradictory records remain errors.
+- **Found on:** [Stellar Blade report](https://github.com/Link-248/asterwake/issues/55). The report identifies the frequency. Confirm the control byte on the original input.
+
+### Repeated decompression during Unreal shader discovery
+
+- **Symptom:** discovery makes little progress while reading many small pak entries in a compressed NUP.
+- **Cause:** seeking behind a buffered read or visiting payloads out of byte order can restart the compressed stream from its beginning.
+- **Fix:** retain buffered data across nearby reads in `uepak.py`. When a backwards seek requires it and space permits, the serial scanner can use one temporary random-access copy for that archive. Keep the name order that selects between duplicate shaders.
+- **Found on:** [EVERSPACE report](https://github.com/Link-248/asterwake/issues/59). Reproduced with synthetic archives. The log for the reported run is still needed.
+
+### A pixel shader's quad shuffles rewritten for a one-lane subgroup (Android)
+
+- **Symptom:** (Android, a device or driver with no subgroup operations in the fragment stage, or a size it cannot pin) textured surfaces drawn as one flat colour: in Fast Fusion's desert, a flat, textureless orange band over the far rail and the dunes, and at the cup 2 jump the whole track under flat sand (Forgejo #308, Retroid Pocket 5 on Turnip 26.2.0-R5). The log's `[vk] subgroup shaders (...)` line says `fragment one lane`. No `[RED]` line.
+- **Cause:** when [the stage cannot run the library's subgroups](#subgroup-shaders-at-turnips-128-lane-subgroups), the replay rewrites the module as one-invocation subgroups (`vka_spv_subgroup_single`): the lane id reads 0 and a shuffle returns the caller's own value. That is exact for ballots and reductions, but a pixel shader's `SHFL.BFLY` by 1 and 2 (the quad exchange Maxwell uses for screen-space derivatives, above) then reads its own value, and `FSWZADD`, whose operation each lane picks by `lane & 3`, takes lane 0's in every lane: every derivative is 0, so the texture's LOD and the game's own slope terms go flat.
+- **Fix:** general, in the replay (`vka_spv_subgroup_single` in `dm/gfx/vk_android/vka_spvpatch.c`, pixel shaders only): a pixel shader's subgroup is its 2x2 quad, the one group a pixel shader can always exchange values in, and every subgroup built-in and operation agrees with that. The lane id is `(x & 1) | (y & 1) << 1` from `FragCoord`, the size 4, the masks those of the id within 4 lanes; a ballot gathers the four lanes' predicates, a helper invocation (`HelperInvocation`) counting as inactive, and all / any / all-equal / elect / broadcast-first follow from it; a shuffle, xor, up, down or broadcast reads its source lane through the quad, and a source outside it (undefined in a subgroup of four) returns the lane's own value. A quad read goes through fine derivatives (`OpDPdxFine` / `OpDPdyFine`, `DerivativeControl` added when missing; a coarse one is the same for the whole quad) and is exact: the 32-bit value moves as two 16-bit halves, float integers below 65536 whose differences and sums float32 holds exactly, so any bits arrive (a NaN's payload, a denormal, 0.25 beside 16777216), and each lane reads both of the other row's values before choosing, so lanes of one row asking for another column than the other row's get their own. Other stages are as before (subgroups of one). Tests: `t_android_spvpatch.c`; `dm/gfx/tests/test_vk_quad_lanes.py` draws a rewritten pixel shader on the Mac's GPU and checks every pixel's shuffles, ballot, elect, votes and masks against a subgroup of four, bit for bit. No library rebuild.
+- **Limits:** as with any derivative, the quad must be uniform at the instruction: a shuffle in control flow where the quad's pixels diverge is undefined (Maxwell's own quad exchanges have the same rule). Ballot counts, finds and inverse ballots, and 64-bit or 16-bit values, are refused (none met).
+- **Found on:** Fast Fusion: all 111 subgroup pixel shaders in its library use only the lane id (shuffle indices and `FSWZADD`) and float shuffles; all 157 of its modules and Donkey Kong Bananza's 220 rewrite and pass `spirv-val`. On the AYN Odin 3 (Adreno 830) with Mainline Turnip v32 and `DM_VK_SUBGROUP_PIN=0` (forces `fragment one lane`), cup 2 race 1: the flat band before, the dunes and the rail after, as on the same driver pinned at 64 lanes; race frame rate unchanged (30 fps, the game's race rate).
+- **Ported:** 2026-12-19, both engines, from banana-native #829.
+
+### Vector attribute stores from RZ kept the old components
+
+- **Symptom:** a shader that writes an output vector from registers that run into RZ left the components from RZ on as they were: in a geometry shader that emits in a loop, the previous emit's values, or undefined values on the first emit. Xenoblade Chronicles 3 - Nintendo Switch 2 Edition's particle spawn geometry shader writes its new particles this way: where its points are captured by transform feedback, new particles take garbage positions and parameters.
+- **Cause:** `AST.64`, `.96` and `.128` read their components from consecutive registers, and a source that reaches RZ reads 0 for RZ and every component after it. `InstEmitAttribute.EmitAst` stopped its loop at RZ, so `AST.128 a[0x80], RZ` stored x only. The `AST.P` loop in `InstEmitAmpereMem.cs` stopped the same way.
+- **Fix:** both loops store the constant 0 for each component from RZ on. Translated SPIR-V changes only for shaders that have such a store.
+- **Found on:** Xenoblade Chronicles 3 - Nintendo Switch 2 Edition, geometry shader `3bbe5e30a4eb784a` (twelve such stores in its two spawn loops).
+- **Check:** `DMSH_TEST_XLATE=<translator> python3 dm/gfx/tests/test_dmsh_ast_rz.py` (`AST.128 a[0x80], RZ` stores 0 into all four components, `AST.96` into three).
+- **Ported:** 2026-12-19, both engines, from banana-native #866 (its indexed AST part does not apply: this tree has no such lowering).
+
+### Missing pixel coverage and unsupported Ampere attribute and reduction instructions
+
+- **Symptom:** A covered pixel is discarded, or translation stops at Ampere opcode 0x920 or a SURED form.
+- **Cause:** PIXLD.COVMASK left its destination unset. AL2P lacked a decoder entry. SURED matched a single order and eviction encoding.
+- **Fix:** Read word zero of the fragment input SampleMask. Add the attribute byte offset to the source register for AL2P. Decode the three-bit reduction operation independently of the order and eviction fields while checking reserved fields and operand sizes.
+- **Found on:** [Battle for Neighborville](https://github.com/seedds/nxnative/commit/9085e4116), [Metroid Prime 4](https://github.com/seedds/nxnative/commit/e86111427) and [Pokémon Scarlet](https://github.com/seedds/nxnative/commit/71f334fd5).
+- **Ported:** 2026-12-19, both engines, from banana-native #993.
+
+### Indexed pixel inputs read as one array
+- **Symptom:** none seen here; a pixel shader that reads its inputs through a register (the header's input indexing) with locations of different interpolation modes needed a private copy of all 16 inputs at the start of main, and one with a single mode an indexed Input array.
+- **Cause:** one SPIR-V array at location 0 carries one interpolation qualifier, so the split variables were gathered into an array again.
+- **Fix:** `Declarations.cs DeclareSplitIndexedFragmentInputs`: always one Input vec4 per location with its own qualifier. A read at a constant location loads that variable; one at a register's location selects it with OpSwitch (`Instructions.cs TryGenerateIndexedFragmentInputLoad`). No array of the inputs is left.
+- **Check:** `dm/gfx/tests/test_dmsh_android_indexed.py` and `test_dmsh_indexed_interp.py` (`DMSH_TEST_XLATE`).
+- **Found on:** banana-native #997, ported 2026-12-19 to both engines.
+
+### Rectangle textures sampled in texels (Android)
+- **Symptom:** (Android, Vulkan) an effect that samples a full-screen texture shows one colour or a haze over the picture: a sky dome that reads the scene's depth draws its grey fog everywhere. No `[RED]` line.
+- **Cause:** a texture viewed as `NVN_TEXTURE_TARGET_RECTANGLE` is sampled with coordinates in texels. The translator does not know the view's target, and Vulkan's samples take 0..1, so nearly every sample read the clamped edge.
+- **Fix:** a pipeline that binds such a texture to a float 2D binding takes a variant of the stage's module (`vka_spvpatch.c vka_spv_rect_norm`): coordinates and explicit gradients divided by the texture's size, times the resolution scale when its image is a scaled one. `vka_draw.c rect_tex` and `rect_bits` ask for it with the binding's bit in both texture masks of the pipeline key, so the key, the stored pipeline lists and the shader library keep their formats, and a draw without such a texture runs the module it always ran. banana-native #840 multiplies by a uniform in every module instead, which costs each 2D sample of every game. Fetches and size queries are untouched; textures read through the pools (set 1) are not covered. `DM_VK_TEX_RECT=0` turns it off.
+- **Check:** `python3 dm/gfx/tests/test_vk_rect_norm.py`. On a device, the line `in both: rectangle, its coordinates normalized`.
+- **Found on:** banana-native #840 (its issue #308); adapted 2026-12-19 in both engines, not yet seen on a device.
+
+### Flat pixel inputs at unwritten mesh locations
+- **Symptom:** the split prints `per-primitive values [] (second header) are not the flat inputs` for a mesh program.
+- **Cause:** flat interpolation was taken for a per-primitive value. Per-vertex values and the defaults at unwritten locations can be flat too, and the pixel shaders of one mesh read different subsets of its outputs.
+- **Fix:** `shader_split.py mesh_facts` takes the per-primitive locations from the mesh's second header and checks only what each pixel shader reads there.
+- **Check:** split a game with mesh shaders: no such line.
+- **Found on:** Super Mario Party Jamboree + Jamboree TV (upstream). Ported 2026-12-19.
+
+### Starter shaders in add-ons and main
+- **Symptom:** a first start shows a dialog on a black screen while the scene's shaders are built during play.
+- **Cause:** the starter list was looked up only in the base and update RomFS.
+- **Fix:** `shader_seed.py` also reads the archive's add-ons (`addon_files`) and the BNSH in main when the list names them.
+- **Check:** `python3 dm/tools/tests/test_shader_seed.py`.
+- **Found on:** Super Mario Party Jamboree + Jamboree TV (upstream). Ported 2026-12-19, not yet checked on a phone.

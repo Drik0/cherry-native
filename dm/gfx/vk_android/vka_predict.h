@@ -130,7 +130,7 @@ static inline int64_t vkpr_progs_read(const void *d, size_t len, const vkpr_prog
 }
 static inline int64_t vkpr_progs_check(const void *d, size_t len, const vkpr_progs_hdr *want) { return vkpr_progs_read(d, len, want, 0); }
 
-// <cache>.pstore: the prediction store. A header (the driver's pipelineCacheUUID, the library played, the key layout: any other is discarded), then entries appended in
+// <cache>.pstore: the prediction store. The driver UUID and key layout must match. ps_open can restamp the library when its driver cache carries over. Entries appended in
 // the boot hold, each a head (the recipe's and the blob's lengths, a checksum of both), the recipe (a prewarm list record and its key bytes) and the blob
 // (vkGetPipelineCacheData of a cache that holds that one pipeline). A start reads the heads and recipes only (the index); a draw that needs one reads its blob
 typedef struct { char magic[8]; uint8_t uuid[16]; uint64_t lib; uint32_t gkey_size, layout; } vkps_hdr;

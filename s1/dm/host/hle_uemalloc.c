@@ -33,6 +33,7 @@
 #include "hle.h"
 #include <sys/mman.h>
 #include <stdatomic.h>
+#include <stdbool.h>   // PEANUTS: bool (k_lay's size32, the flags below) came only through plat_apple.h's CoreFoundation, so clang-tidy could not read the file elsewhere (#2029)
 #include "ue_malloc_row.h"   // PEANUTS: the layouts by name, and a profile's fixed-address row (DM_UE_MALLOC)
 
 // Slot layouts: which slots the host fills and which do nothing (up to 6; 0 ends the list); the others keep the guest's own functions (the enum UE5 ... UE4_20 is in ue_malloc_row.h)
@@ -55,7 +56,10 @@ static void used(int64_t d) {
     if (after > peak && after >> 28 != peak >> 28) LOG("[mem] Unreal heap (host malloc zone) up to %.2f GB in use", after / 1073741824.0);
 }
 static bool ue4_page_allocations;   // PEANUTS: page alignment outside the small pools (UE 4.27, #236)
+// Unreal's virtual allocator gives span-sized blocks a 64 KiB-aligned base, and Wwise relies on it: it asks for 4 KiB alignment, then finds its span header by clearing the low 16 bits
+// of an interior pointer (Princess Peach: Showtime!). Scudo puts a large block at the end of its mapping, 16 bytes aligned unless asked for more
 static uint32_t align_of(size_t n, uint32_t a) {
+    if (n >= 0x10000 && a < 0x10000) return 0x10000;
     // UE4 Binned3 uses virtual pages outside its small pools. SDK workspaces can depend on this stronger alignment.
     if (ue4_page_allocations && (a > 16 || n > 128 * 1024) && a < 4096) return 4096;
     return a > 16 ? a : 16;

@@ -363,6 +363,26 @@ HLE_FORCE("_ZN2nn5codec34FinalizeHardwareOpusDecoderManagerEPNS0_30HardwareOpusD
 HLE_FORCE("_ZN2nn5codec46GetHardwareOpusDecoderManagerFreeIoBufferCountEPKNS0_30HardwareOpusDecoderManagerTypeE", "hwopus service; host manager state", int, h_codec_HwOpusMgrFreeIo, const void *gm) {
     opus_mgr *m = opus_mgr_of(gm); pthread_mutex_lock(&m->lock); int n = m->io_total - m->io_used; pthread_mutex_unlock(&m->lock); return n;
 }
+// The manager's other counters and the decode time (nxnative #4134: Hogwarts Legacy reads UsingIoBufferCount about 2 s after boot; unbound, the call faulted).
+// The decoder resource total is the manager's decoder count (cap)
+HLE_FORCE("_ZN2nn5codec47GetHardwareOpusDecoderManagerTotalIoBufferCountEPKNS0_30HardwareOpusDecoderManagerTypeE", "hwopus service; host manager state", int, h_codec_HwOpusMgrTotalIo, const void *gm) {
+    opus_mgr *m = opus_mgr_of(gm); pthread_mutex_lock(&m->lock); int n = m->io_total; pthread_mutex_unlock(&m->lock); return n;
+}
+HLE_FORCE("_ZN2nn5codec47GetHardwareOpusDecoderManagerUsingIoBufferCountEPKNS0_30HardwareOpusDecoderManagerTypeE", "hwopus service; host manager state", int, h_codec_HwOpusMgrUsingIo, const void *gm) {
+    opus_mgr *m = opus_mgr_of(gm); pthread_mutex_lock(&m->lock); int n = m->io_used; pthread_mutex_unlock(&m->lock); return n;
+}
+HLE_FORCE("_ZN2nn5codec54GetHardwareOpusDecoderManagerTotalDecoderResourceCountEPKNS0_30HardwareOpusDecoderManagerTypeE", "hwopus service; host manager state", int, h_codec_HwOpusMgrTotalDec, const void *gm) {
+    opus_mgr *m = opus_mgr_of(gm); pthread_mutex_lock(&m->lock); int n = m->cap; pthread_mutex_unlock(&m->lock); return n;
+}
+HLE_FORCE("_ZN2nn5codec53GetHardwareOpusDecoderManagerFreeDecoderResourceCountEPKNS0_30HardwareOpusDecoderManagerTypeE", "hwopus service; host manager state", int, h_codec_HwOpusMgrFreeDec, const void *gm) {
+    opus_mgr *m = opus_mgr_of(gm); pthread_mutex_lock(&m->lock); int n = m->cap > m->ndec ? m->cap - m->ndec : 0; pthread_mutex_unlock(&m->lock); return n;
+}
+HLE_FORCE("_ZN2nn5codec54GetHardwareOpusDecoderManagerUsingDecoderResourceCountEPKNS0_30HardwareOpusDecoderManagerTypeE", "hwopus service; host manager state", int, h_codec_HwOpusMgrUsingDec, const void *gm) {
+    opus_mgr *m = opus_mgr_of(gm); pthread_mutex_lock(&m->lock); int n = m->ndec; pthread_mutex_unlock(&m->lock); return n;
+}
+HLE_FORCE("_ZN2nn5codec36GetHardwareOpusDecoderProcessingTimeEPKNS0_23HardwareOpusDecoderTypeE", "hwopus service; no hardware decode time", int64_t, h_codec_HwOpusTime, const void *hw) {
+    (void)hw; return 0;
+}
 HLE_FORCE_BIG("_ZN2nn5codec29InitializeHardwareOpusDecoderEPNS0_23HardwareOpusDecoderTypeEiiNS_8TimeSpanEPNS0_30HardwareOpusDecoderManagerTypeE",
           "hwopus service; replaced by the software OpusDecoder (manager form)", int, h_codec_HwOpusMgrDecInit, void *gd, int rate, int ch, int64_t frame, void *gm) {
     (void)frame;

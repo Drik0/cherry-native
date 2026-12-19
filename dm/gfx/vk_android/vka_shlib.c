@@ -1,6 +1,7 @@
 // The Vulkan shader library reader (vka_shlib.h). Every offset in the file is checked once at open, so lookups afterwards index the tables without further checks
 #include "vka_shlib.h"
 #include <stdatomic.h>
+#include <pthread.h>
 #ifdef NX_PROFILE_EDITS
 #include "plat/plat.h"
 #include "../../host/dm.h"   // LOG_ON (log groups)
@@ -183,18 +184,22 @@ static uint8_t *ov_read(const char *path, size_t *n) {
     if (b && fread(b, 1, (size_t)sz, f) != (size_t)sz) { free(b); b = NULL; }
     fclose(f); *n = b ? (size_t)sz : 0; return b;
 }
+static int ov_n; static uint8_t *ov_orig[4], *ov_patched[4]; static size_t ov_no[4], ov_np[4];
+static void ov_init(void) {
+    const char *e = getenv("DM_VK_SPV_OVERRIDE"); char a[2048];
+    if (e && strlen(e) < sizeof a) { strcpy(a, e); char *save = NULL;
+        for (char *t = strtok_r(a, ",", &save); t && ov_n < 4; t = strtok_r(NULL, ",", &save)) { char *c = strchr(t, ':'); if (!c) continue; *c = 0;
+            ov_orig[ov_n] = ov_read(t, &ov_no[ov_n]); ov_patched[ov_n] = ov_read(c + 1, &ov_np[ov_n]);
+            if (ov_orig[ov_n] && ov_patched[ov_n]) fprintf(stderr, "[dm] spv override %d: on (original %zu bytes, patched %zu bytes)\n", ov_n, ov_no[ov_n], ov_np[ov_n]); else fprintf(stderr, "[dm] [RED] spv override %d: files not read (original %zu bytes, patched %zu bytes)\n", ov_n, ov_no[ov_n], ov_np[ov_n]); ov_n++; } }
+}
 static uint32_t *spv_override(uint32_t *w, size_t *nb) {   // DM_VK_SPV_OVERRIDE=<orig>:<patched>[,<orig>:<patched>...] (up to 4 pairs)
-    static int ready, n; static uint8_t *orig[4], *patched[4]; static size_t no[4], np[4];
-    if (!ready) { ready = 1; const char *e = getenv("DM_VK_SPV_OVERRIDE"); char a[2048];
-        if (e && strlen(e) < sizeof a) { strcpy(a, e); char *save = NULL;
-            for (char *t = strtok_r(a, ",", &save); t && n < 4; t = strtok_r(NULL, ",", &save)) { char *c = strchr(t, ':'); if (!c) continue; *c = 0;
-                orig[n] = ov_read(t, &no[n]); patched[n] = ov_read(c + 1, &np[n]);
-                if (orig[n] && patched[n]) fprintf(stderr, "[dm] spv override %d: on (original %zu bytes, patched %zu bytes)\n", n, no[n], np[n]); else fprintf(stderr, "[dm] [RED] spv override %d: files not read (original %zu bytes, patched %zu bytes)\n", n, no[n], np[n]); n++; } } }
-    for (int i = 0; i < n; i++) {
-        if (!orig[i] || !patched[i] || *nb != no[i] || memcmp(w, orig[i], no[i])) continue;
-        uint32_t *o = malloc(np[i]); if (!o) return w;
-        memcpy(o, patched[i], np[i]); free(w); *nb = np[i];
-        static int nlog; if (nlog++ < 8) fprintf(stderr, "[dm] spv override: a module replaced by patched file %d (%zu -> %zu bytes)\n", i, no[i], np[i]);
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, ov_init);
+    for (int i = 0; i < ov_n; i++) {
+        if (!ov_orig[i] || !ov_patched[i] || *nb != ov_no[i] || memcmp(w, ov_orig[i], ov_no[i])) continue;
+        uint32_t *o = malloc(ov_np[i]); if (!o) return w;
+        memcpy(o, ov_patched[i], ov_np[i]); free(w); *nb = ov_np[i];
+        static _Atomic int nlog; if (atomic_fetch_add(&nlog, 1) < 8) fprintf(stderr, "[dm] spv override: a module replaced by patched file %d (%zu -> %zu bytes)\n", i, ov_no[i], ov_np[i]);
         return o;
     }
     return w;

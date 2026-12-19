@@ -33,7 +33,7 @@ def file_hash(path):
         return hashlib.file_digest(f, 'sha256').hexdigest()
 
 
-def tool_id(apk):
+def tool_id(apk, previous=None):
     # The library version in dmsh_chain_vk.h stands for DMSH_CHAIN's files and the vk tools: vk_android_build.py stops unless the header holds the version they make,
     # and a change vk_android_same.tsv shows byte-identical keeps that version, so it keeps these results too (until 2026-11-29 the files' bytes: a memory fix to
     # vk_android_build.py threw away Metroid Prime 4's 259,989 translations, ~4 h on the Thor). shader_split.py reaches a translation only through the package
@@ -56,11 +56,20 @@ def tool_id(apk):
         files.extend(p for p in sorted(Path(dmsh_chain.XLATE_DIR).iterdir()) if p.is_file())
         files.append(Path(validator))
         binaries.extend(sorted(p.name for p in runtime.iterdir()))
-    return signature([sys.version, sys.platform, split.zstd_mod().zstd_version, binaries, [file_hash(f) for f in files],
-                      dmsh_chain.options(), os.environ.get('DMSH_VK_RAW')])
+    hashes = [file_hash(f) for f in files]
+    def producer(tools):
+        return signature([sys.version, sys.platform, split.zstd_mod().zstd_version, binaries, tools,
+                          dmsh_chain.options(), os.environ.get('DMSH_VK_RAW')])
+    # One audited migration. Reconstruct the old proof with the *same* translator, validator,
+    # Python and options. The older front end differs only for two-part Maxwell vertices.
+    if previous is not None and hashes[0] == '26b1703c9705c1b9d3b8e8257fa973a5a6f3fae05518c2efd6b6468bb31e9a4d':
+        for vk, header in [('ffef6249a256', '5baf7e83b6bcf88efc901e39f0d87243ebb7f5f17570a4ebe5e5cecd6020c5bc'),
+                           ('29046098b02d', '9ffddc07cc02edbbeaab80c4018b5c61559a5e22eeb611981cfb2dc033f27124')]:
+            previous[vk] = producer([header, 'a969bceb130731d89fcf51315c113f722660aee1ddf935358a40e34df9c4c905', *hashes[2:]])
+    return producer(hashes)
 
 
-def record_hashes(pkg, rows):
+def record_hashes(pkg, rows, legacy=None):
     # Certify the exact record, including control bytes masked out of the lookup key.
     # If a package is numbered differently, leave location discovery to the normal builder.
     records = {}
@@ -76,11 +85,16 @@ def record_hashes(pkg, rows):
                 if nc < 0x24 or 0x38 + nb + nc != b - a: continue
                 code = a + 0x38
                 if split.skey(data[code + nb:b], data[code:code + nb]) == row[3]:
-                    records[row[3]] = signature([row, digest(data[a:b])])
+                    # Ordinal, file name and source path can change when one record is
+                    # inserted. Only the stage prefix and the record reach job_for.
+                    if legacy == 'ffef6249a256' and path.name.startswith('vs') and nb >= 0x80 and nc >= 0x760:
+                        if data[code:code + 4] == bytes.fromhex('78563412') and struct.unpack_from('<I', data, code + 0x30)[0] & 0x3c1f == 1:
+                            continue
+                    records[row[3]] = signature([row if legacy else row[0][:2], digest(data[a:b])])
     return records
 
 
-def dependencies(pkg, producer):
+def dependencies(pkg, producer, legacy=None):
     g = split.GAME
     rows, seen = {}, set()
     for line in g.table('shader_map.tsv').read_text().splitlines():
@@ -88,7 +102,7 @@ def dependencies(pkg, producer):
         if len(c) > 4 and c[0].endswith('.bin') and c[3] not in seen:
             seen.add(c[3])
             rows[c[0], int(c[1])] = c
-    records = record_hashes(pkg, rows)
+    records = record_hashes(pkg, rows, legacy)
     common = [producer, g.id, digest(dmsh_chain.profile_rows(g))]
     pairs, vertices, mesh = (collections.defaultdict(set) for _ in range(3))
     facts, mesh_pairs, dual = {}, {}, set()
@@ -111,7 +125,9 @@ def dependencies(pkg, producer):
                     vs, ps = line.split()
                     pairs[vs].add(ps)
                     vertices[ps].add(vs)
-        else: common.append((table, file_hash(p) if p.is_file() else None))
+        elif legacy or table not in ('shader_map.tsv.conflicts.tsv', 'bf_want.tsv', 'geo_mesh.tsv',
+                                     'shader_facts.tsv', 'dual_want.tsv', 'shader_pairs.tsv', 'pso_pairs.tsv'):
+            common.append((table, file_hash(p) if p.is_file() else None))
     for key, partners in mesh_pairs.items():
         for pixel in partners: mesh[pixel].add((key, facts[key]))
     common = signature(common)
@@ -135,15 +151,19 @@ def atomic_write(path, body):
     tmp.replace(path)
 
 
-def retained_results(folder, proofs, pairs, inputs):
+def retained_results(folder, proofs, pairs, inputs, migrate=None):
     marker = folder / 'proofs.json'
     try: old = json.loads(marker.read_bytes())
     except (FileNotFoundError, ValueError): old = {}
     paths = {p.stem: p for p in folder.glob('*.r')}
-    kept, retag = set(), {}
+    if not isinstance(old, dict) or not isinstance(old.get('keys'), dict): old = {}
+    kept, retag, prior = set(), {}, {}
     checksums = old.get('results')
+    if not isinstance(checksums, dict): checksums = None
     for key, path in paths.items():
-        if key not in proofs or old.get('keys', {}).get(key) != proofs[key]: continue
+        if key not in proofs: continue
+        changed = old.get('keys', {}).get(key) != proofs[key]
+        if changed and (not migrate or checksums is None): continue
         if checksums is not None and checksums.get(key) != file_hash(path): continue
         with path.open('rb') as f:
             pre = f.read(12)
@@ -154,8 +174,13 @@ def retained_results(folder, proofs, pairs, inputs):
                 h = json.loads(f.read(n))
                 if (h['inputs'] == old.get('inputs') and h['key'] == key and h['st'] == 'ok' and not h.get('reused')
                         and f.tell() + sum(m[2] for m in h['modules']) == os.fstat(f.fileno()).st_size):
+                    if changed:
+                        version = h.get('vk')
+                        if version not in prior: prior[version] = migrate(version)
+                        if key not in prior[version] or old['keys'].get(key) != prior[version][key]: continue
+                        h['vk'] = '88438aab141a'
                     kept.add(key)
-                    if h['inputs'] != inputs: retag[key] = (h, f.tell())
+                    if changed or h['inputs'] != inputs: retag[key] = (h, f.tell())
             except (ValueError, KeyError, TypeError, IndexError): pass
     # A previous failed pixel shader may succeed on Retry and change vertex output padding.
     kept = {k for k in kept if pairs.get(k, set()) <= kept}
@@ -180,6 +205,34 @@ def retained_results(folder, proofs, pairs, inputs):
     return len(kept)
 
 
+def indexed_hashes(folder, proofs):
+    """Compact private receipts from earlier builds. The builder verifies each actual
+    entry against the expected hash, including bindings, constants and every module."""
+    expected = {}
+    for path in folder.glob('*.tsv'):
+        try:
+            with path.open('rb') as f:
+                for line in f:
+                    if not re.fullmatch(rb'[0-9a-f]{16}\t[0-9a-f]{64}\t[0-9a-f]{16}\n', line): continue
+                    key, proof, entry = line[:-1].decode('ascii').split('\t')
+                    if proofs.get(key) == proof: expected[key] = entry
+        except FileNotFoundError: continue
+    return expected
+
+
+def save_index(path, proofs, pairs, hashes):
+    # A vertex padded without a failed pixel shader is not evidence for the next Retry.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix('.tmp')
+    with tmp.open('w', encoding='ascii') as f:
+        for key, entry in hashes.items():
+            if key in proofs and all(p in hashes for p in pairs.get(key, ())):
+                f.write(f'{key}\t{proofs[key]}\t{entry}\n')
+        f.flush()
+        os.fsync(f.fileno())
+    tmp.replace(path)
+
+
 def main():
     cache, apk = sys.argv[1:3]
     sys.argv = [str(BUILD), *sys.argv[3:]]
@@ -187,7 +240,8 @@ def main():
         os.environ['DMSH_VK_DELTA_FROM'] = os.devnull
         runpy.run_path(str(BUILD), run_name='__main__')
         return
-    try: producer = tool_id(apk)
+    previous = {}
+    try: producer = tool_id(apk, previous)
     except (FileNotFoundError, KeyError, zipfile.BadZipFile): producer = None
     if not producer:
         print('Prepare: tool fingerprint unavailable, using the job result folder', flush=True)
@@ -195,19 +249,26 @@ def main():
         return
     folder = Path(cache)
     folder.mkdir(parents=True, exist_ok=True)
-    proofs, pairs = dependencies(Path(sys.argv[3]), producer)
+    pkg = Path(sys.argv[3])
+    proofs, pairs = dependencies(pkg, producer)
     inputs = dmsh_chain.inputs(split.GAME)
-    n = retained_results(folder, proofs, pairs, inputs)
+    def migrate(version):
+        return dependencies(pkg, previous[version], version)[0] if version in previous else {}
+    n = retained_results(folder, proofs, pairs, inputs, migrate)
     print(f'Prepare: {n} translation results with matching inputs', flush=True)
     os.environ['DMSH_VK_RESULTS'] = str(folder)
-    built = runpy.run_path(str(BUILD), run_name='__main__')
+    index = Path(os.environ.get('DMSH_VK_PREPARE_INDEX') or folder / 'entries.tsv')
+    expected = indexed_hashes(index.parent, proofs)
+    built = runpy.run_path(str(BUILD), run_name='__main__', init_globals={'PREPARE_HASHES': expected})
+    if not built['RAW']:
+        save_index(index, proofs, pairs, built['_hashes'])
     if folder.exists():
         # The published library already supplies entries whose hashes the profile certifies.
         manifest = (built['MANIFEST'] or {}).get('hashes', {})
         checksums = {}
         for p in folder.glob('*.r'):
             key = p.stem
-            if key not in proofs or key not in built['_hashes'] or manifest.get(key) == built['_hashes'][key]:
+            if key not in proofs or key not in built['_hashes'] or key in built['REUSED'] or manifest.get(key) == built['_hashes'][key]:
                 p.unlink()
             else: checksums[key] = file_hash(p)
         atomic_write(folder / 'proofs.json', json.dumps({'inputs': inputs, 'keys': proofs, 'results': checksums},

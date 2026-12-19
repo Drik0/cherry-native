@@ -155,19 +155,25 @@ METHOD
         cancel.set(false); c.binder.die(); r = f.get(3, TimeUnit.SECONDS);
         check(r.cancelled, "forgot cancellation when policy cleared");
 
-        for (String mode : new String[]{"busy", "failed"}) {
+        for (String mode : new String[]{"busy", "failed", "again"}) {
             c = new Context(); f = start(c, new AtomicBoolean());
             await(c.binder.requested); c.binder.finish(mode); await(c.unbound);
             c.binder.die(); r = f.get(3, TimeUnit.SECONDS);
             check(!r.complete && r.cancelled == mode.equals("busy"), "wrong resume/failure semantics for " + mode);
+            check(r.again == mode.equals("again"), "lost retry policy for " + mode);
         }
         c = new Context(); f = start(c, new AtomicBoolean());
         await(c.binder.requested); c.binder.die();
-        check(!f.get(3, TimeUnit.SECONDS).cancelled, "crash is not a policy pause");
+        r = f.get(3, TimeUnit.SECONDS);
+        check(!r.cancelled && !r.complete && r.again, "compiler death must retry the pass");
+        check(r.message.contains("process exited before returning a result"), "missing compiler exit reason");
+        check(r.message.contains(new File("job/logs/gpu.log").getPath()), "missing GPU log path");
         await(c.unbound);
         for (String mode : new String[]{"null", "refused"}) {
             c = new Context(); c.mode = mode; f = start(c, new AtomicBoolean());
-            f.get(3, TimeUnit.SECONDS); await(c.unbound);
+            r = f.get(3, TimeUnit.SECONDS); await(c.unbound);
+            String reason = mode.equals("null") ? "empty binding" : "could not bind";
+            check(!r.again && r.message.contains(reason), "wrong failure reason for " + mode);
         }
         c = new Context(); c.mode="delayed"; cancel=new AtomicBoolean(); f=start(c,cancel);
         while (c.delayed == null) Thread.sleep(2);
@@ -210,7 +216,7 @@ class GpuPrepareClient(unittest.TestCase):
         job = (java / 'Job.java').read_text()
         phase = next(line for line in job.splitlines() if 'synchronized boolean gpuPhase()' in line)
         eligibility = job[job.index('    synchronized boolean interruptedGpuPass()'):job.index('    synchronized void startGpuRecheck()')]
-        restart = worker[worker.index('    private int restartMode()'):worker.index('    /** Android 14+', worker.index('    private int restartMode()'))]
+        restart = worker[worker.index('    private int restartMode()'):worker.index('    @Override public void onTimeout(', worker.index('    private int restartMode()'))]
         accept = worker[worker.index('    private boolean acceptGpuRecheck'):worker.index('    private void work()')]
         recheck = worker[worker.index('    private void runGpuRecheck'):worker.index('    /** Only an acknowledged')]
         self.assertIn('if (missing == null) runGpuRecheck(j);\n                return;', worker)
@@ -275,7 +281,7 @@ public class Handoff {
         static Found now=new Found(); static Found find(File f) { return now; } static Found find(File f, boolean anyBuild, int program) { return now; }
     }
     static class GpuPrepareService {
-        static class Result { boolean complete, cancelled; String message="test result"; }
+        static class Result { boolean complete, cancelled, again; String message="test result"; }
         static String mode; static int calls;
         static Result run(Handoff h, Job j, BooleanSupplier interrupted) {
             calls++; Result r=new Result();
@@ -285,6 +291,8 @@ public class Handoff {
                 case "play": Ondevice.game=true; r.cancelled=interrupted.getAsBoolean(); break;
                 case "succeed": r.complete=true; break;
                 case "partial": break;
+                case "dies": r.again=true; break;
+                case "dies once": mode="succeed"; r.again=true; break;
                 default: throw new AssertionError(mode);
             }
             return r;
@@ -309,6 +317,12 @@ public class Handoff {
         check(!service.finishGpu(j) && j.state().equals("failed") && !j.completed && service.ready(j));
         j.stage="running"; GpuPrepareService.mode="busy";
         check(service.finishGpu(j) && j.completed && GpuPrepareService.calls==4);
+        // a compile that ends the process (issue 28): the next process goes on, and a driver that ends every one fails the job after GPU_AGAIN more
+        j = new Job(); j.stage="running"; GpuPrepareService.mode="dies once"; GpuPrepareService.calls=0;
+        check(service.finishGpu(j) && j.completed && GpuPrepareService.calls==2);
+        j = new Job(); j.stage="running"; GpuPrepareService.mode="dies"; GpuPrepareService.calls=0;
+        check(!service.finishGpu(j) && j.state().equals("failed") && !j.completed && GpuPrepareService.calls==1+GPU_AGAIN);
+        GpuPrepareService.calls=4;
         j = new Job(); j.stage="done"; check(service.acceptGpuRecheck(j));
         Ondevice.game=true; check(!service.acceptGpuRecheck(j) && service.gameNeedsGpu(j, j.file));
         j.recheck=true; check(service.gameNeedsGpu(j, j.file)); j.recheck=false; Ondevice.game=false;
@@ -360,6 +374,7 @@ public class Handoff {
         methods = panel[panel.index('    static Job gpuRecheck'):panel.index("    /** The shader update job of this game's card")]
         drain = panel[panel.index('        void drainGpuQueue()'):panel.index('        void load()', panel.index('        void drainGpuQueue()'))]
         resume = panel[panel.index('        void resume()'):panel.index('        void pause()')]
+        polling = panel[panel.index('        private final Runnable poll ='):panel.index('        void refreshQueue()')]
         playing = panel[panel.index('    static boolean gameRunning(Context c)'):panel.index('    /** Whether a job (any game')]
         job_src = (SERVICE.parent / 'Job.java').read_text()
         receipts = job_src[job_src.index('    boolean needsPublishedGpuPass'):job_src.index('    synchronized boolean gpuComplete()')]
@@ -430,19 +445,32 @@ class Home {
     static class GameCopy { static boolean running() { return false; } }
     static class Log { static void i(String tag, String s) {} }
     static Home panel;
-    MainActivity a=new MainActivity(); Object h; Job job; File gpuSent, silentGpu;
+    MainActivity a=new MainActivity(); Timer h=new Timer(); Job job; File gpuSent, silentGpu;
     Map<File, Job> gpuQueue=new LinkedHashMap<>();
     boolean resumed=true, bound, running, inList=true;
     long sampleNotBefore, resumedAt;
     boolean alive() { return running; } boolean sampleAny() { return false; }
     boolean listed(Job j) { return inList; }
-    void tick() { job=Job.saved; drainGpuQueue(); }
+    static class Timer {
+        Runnable due;
+        boolean hasCallbacks(Runnable r) { return due==r; }
+        void postDelayed(Runnable r, long delay) { assert due==null && delay==1000; due=r; }
+        void fire() { Runnable r=due; due=null; r.run(); }
+    }
+    Object service; boolean jobAlive;
+    static class View { static final int VISIBLE=0; int visibility=1; int getVisibility() { return visibility; } }
+    View view=new View(), queueButton=new View();
+    void collectCompleted() {} void refreshQueue() {} void load() { job=Job.saved; } void show() {}
+    POLLING
     RESUME
     PLAYING
     METHODS
     DRAIN
     public static void main(String[] args) throws Exception {
         Home p=panel=new Home(); File root=new File(args[0]); AppStorage.dir=root;
+        p.tick(); assert p.h.due==null;  // no recurring disk reads on an empty launcher
+        p.jobAlive=true; p.tick(); assert p.h.due!=null;
+        p.jobAlive=false; p.h.fire(); assert p.h.due==null;
         Game g=new Game(); Job j=Job.saved=new Job(); DumpCheck.work=new File(root, "generated-build");
         assert DumpCheck.work.mkdir(); j.file=Job.fileOf(DumpCheck.work); assert j.file.createNewFile();
         j.dump=new File(root,"dump"); j.pack=new File(root,"pack"); g.gameDir=j.dump.getPath(); g.packDir=j.pack.getPath();
@@ -452,6 +480,7 @@ class Home {
         g.packDir=new File(root,"other").getPath(); assert gpuRecheck(p.a,g)==null; g.packDir=j.pack.getPath();
         int reads=Job.reads; g.gameDir="/external/game"; assert gpuRecheck(p.a,g)==null && Job.reads==reads;
         g.gameDir=j.dump.getPath(); queueGpuRecheck(p.a,j); queueGpuRecheck(p.a,j); assert p.gpuQueue.size()==1;
+        assert p.h.due!=null;  // a new request wakes the idle launcher once
         p.job=new Job(); p.job.state="paused"; p.drainGpuQueue(); p.job=null;
         ActivityManager.process.pid=100; ExitWatch.run.put("pid","100"); ExitWatch.run.put("state","running");
         p.drainGpuQueue(); ActivityManager.process.pid=0; p.running=true; p.drainGpuQueue(); p.running=false;
@@ -486,7 +515,7 @@ class Home {
         with tempfile.TemporaryDirectory() as d:
             src = Path(d) / 'Home.java'
             src.write_text(code.replace('METHODS', methods).replace('DRAIN', drain)
-                           .replace('RESUME', resume)
+                           .replace('RESUME', resume).replace('POLLING', polling)
                            .replace('PLAYING', playing).replace('PHASE', phase).replace('RECEIPTS', receipts).replace('ELIGIBLE', eligible)
                            .replace('android.os.', '').replace('android.app.ActivityManager', 'ActivityManager').replace('android.util.Log', 'Log'))
             subprocess.run(['javac', '-d', d, str(src)], check=True)

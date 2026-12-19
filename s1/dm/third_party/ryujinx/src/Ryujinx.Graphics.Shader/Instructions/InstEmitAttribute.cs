@@ -118,12 +118,9 @@ namespace Ryujinx.Graphics.Shader.Instructions
         {
             for (int index = 0; index < alSize + 1; index++)
             {
-                if (data + index > RegisterConsts.RegisterZeroIndex)
-                {
-                    break;
-                }
-
-                Register rd = new(data + index, RegisterType.Gpr);
+                // nxnative: a vector source that reaches RZ reads 0 for RZ and for every component after it, as the hardware does. The loop stopped at RZ, so
+                // AST.64 / .96 / .128 a[x], RZ stored only x and left the other components as they were (undefined in a geometry shader after an emit).
+                Operand value = data + index >= RegisterConsts.RegisterZeroIndex ? Const(0) : Register(new Register(data + index, RegisterType.Gpr));
 
                 if (phys)
                 {
@@ -134,7 +131,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                         ? context.Load(StorageKind.Input, IoVariable.InvocationId)
                         : null;
 
-                    context.Store(StorageKind.Output, IoVariable.UserDefined, invocationId, vecIndex, elemIndex, Register(rd));
+                    context.Store(StorageKind.Output, IoVariable.UserDefined, invocationId, vecIndex, elemIndex, value);
                 }
                 else
                 {
@@ -148,7 +145,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     }
 
                     offset = FixedFuncToUserAttribute(context.TranslatorContext, offset, isOutput: true);
-                    AttributeMap.GenerateAttributeStore(context, offset, p, Register(rd));
+                    AttributeMap.GenerateAttributeStore(context, offset, p, value);
                 }
             }
         }

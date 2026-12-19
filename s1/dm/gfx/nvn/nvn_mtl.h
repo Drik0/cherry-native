@@ -40,6 +40,8 @@ void mtl_res_snapshot(mtl_res_count *out);
 
 // One submit: begin -> several operations -> commit (returns the fence value at which this submit completes)
 void mtl_prepare(void);                                // the first submission's prepare step (prewarm, pipeline prebuild): no GPU work, called outside the graphics gate
+void nvn_note_recorded_cmd_sync(void);                // recorded by the title or decoded from a capture
+int nvn_recorded_cmd_sync(void);                      // an NVN list has recorded a fence or wait; the Vulkan submitter needs the dependency scan
 void mtl_sub_begin(void);
 void mtl_queue_activate(uint64_t serial);              // submit lock held: restore this queue's persistent GPU state
 void mtl_queue_forget(uint64_t serial);                // finalize: discard its state, including guest object pointers
@@ -51,6 +53,7 @@ uint64_t mtl_sub_commit(void);
 uint64_t mtl_last_fence(void);                       // Fence value of the most recent submit (0 = never submitted)
 uint64_t mtl_acquire_fence(uint64_t presented);       // The fence a window acquire sync waits for (presented: the last fence reserved when that image was last presented); weak default in hle_nvn.c: mtl_last_fence()
 void mtl_queue_wait_fence(uint64_t serial, uint64_t fence);   // QueueWaitSync on a fenced sync: that queue's later work runs after the fence's submission (weak no-op in hle_nvn.c; vka_worker.c on Android)
+int mtl_queue_wait_present(uint64_t serial, uint64_t ticket);   // QueueWaitSync on an acquire sync whose texture's previous present was not handed to the GPU yet: that queue's later work runs after it (1: queued; weak 0 in hle_nvn.c: the caller waits on the CPU; vka_worker.c on Android)
 void mtl_event_cpu_signal(void);                     // EventSignal wrote an event word on the CPU: a queue waiting for it may go on (weak no-op in hle_nvn.c; vka_worker.c on Android)
 int mtl_wait(uint64_t fence, uint64_t timeout_ns);   // Returns 1 when the GPU has completed up to fence, 0 on timeout
 int mtl_wait_acq(uint64_t fence, uint64_t timeout_ns);   // the same for a sync WindowAcquireTexture handed out (its own line in the wait ledger, DM_NVN_WAITS)

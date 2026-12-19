@@ -13,6 +13,10 @@ static rcg_side constant(void) { rcg_side s = {0, 0, 0, 0, 0, 0, 0}; return s; }
 
 int main(void) {
     int why, which, inv;
+    CHECK(rcg_use_count(1, 1, 0), "single draw can consume the copied count");
+    CHECK(!rcg_use_count(1, 1, 1), "inverted condition needs the global predicate");
+    CHECK(!rcg_use_count(1, 0, 0), "keep the original count on a multi-draw");
+    CHECK(!rcg_use_count(0, 1, 0), "unavailable or disabled indirect count");
     // Both known: the CPU, both modes (mode 1 = draw if not equal)
     CHECK(rcg_decide(1, known(0), known(0), 2, &why, &which, &inv) == RCG_CPU_SKIP, "equal counts under draw-if-not-equal were not skipped");
     CHECK(rcg_decide(0, known(0), known(0), 2, &why, &which, &inv) == RCG_CPU_DRAW, "equal counts under draw-if-equal were not drawn");

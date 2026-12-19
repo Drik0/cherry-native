@@ -443,12 +443,31 @@ public final class BuildPipeline {
         catch (RuntimeException e) { Log.w(TAG, "queue: the build service did not start: " + e); }
     }
 
+    /** A game's Prepare job ended well at doneAt: what the queue still says of an earlier failure of it goes (BuildQueue.settled) */
+    public static void prepared(Context c, String titleId, long doneAt) {
+        if (!queue(c).settled(titleId, doneAt)) return;
+        Log.i(TAG, "queue: " + titleId + " was prepared after its build stopped: the old failure goes");
+        changed();
+    }
+
+    /** The same for a job that ended while no screen followed it (the launcher's remembered job) */
+    private static void settleRemembered(Context c, BuildQueue q) {
+        if (q.stopped().isEmpty()) return;
+        try {
+            File jf = Upstream.jobRemembered(c);
+            if (jf == null || !jf.isFile()) return;
+            Object j = Upstream.jobRead(jf);
+            if ("done".equals(Upstream.jobState(j))) prepared(c, Upstream.jobTitle(j), Upstream.jobUpdated(j));
+        } catch (ReflectiveOperationException | RuntimeException e) { Log.w(TAG, "settle: " + e); }
+    }
+
     /**
      * A paused queue whose first game's job runs again in the packer (the Resume of upstream's Prepare card on Home, which starts the packer itself): the queue
      * goes on as well, and its build follows that job (Prepare resumes a running job). Home calls it as it draws, and every 30 s
      */
     public static void followPacker(Context c) {
         BuildQueue q = queue;
+        if (q != null) settleRemembered(c, q);
         BuildQueue.Item first = q == null || !q.held() ? null : q.next();
         if (first == null) return;
         try {

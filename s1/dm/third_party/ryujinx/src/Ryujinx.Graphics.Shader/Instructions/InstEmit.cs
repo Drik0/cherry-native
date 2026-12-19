@@ -10,6 +10,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
     {
         // ATOM.CAS Rd, [Ra + Imm20], Rb (expected), Rb+1 (new value), Rd the old value (Mesa's gm107 emitter: size at 49..51, 0 = 32-bit, 1 = 64-bit). Left out, a
         // spin lock around it never got the lock: Minecraft Dungeons II's brightest-pixel pass looped until the GPU hung (#1001). Only the 32-bit size is taken
+        // ATOM.CAS Rd, [Ra + Imm20], Rb (expected), Rb+1 (new value), Rd the old value (Mesa's gm107 emitter: size at 49..51, 0 = 32-bit, 1 = 64-bit). Left out, a
+        // spin lock around it never got the lock: Minecraft Dungeons II (350, from Peanuts Native 0.2.2.1)'s brightest-pixel pass looped until the GPU hung (#1001). Only the 32-bit size is taken
         public static void AtomCas(EmitterContext context)
         {
             InstAtomCas op = context.GetOp<InstAtomCas>();

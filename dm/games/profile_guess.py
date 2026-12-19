@@ -68,6 +68,18 @@ def romfs_files(romfs):   # (path, size, first 32 bytes) of every RomFS file: fr
             yield '/' + str(p.relative_to(romfs)), p.stat().st_size, head
 
 
+def npdm_core_mask(path):   # the cores main.npdm's thread capability allows (ACI0 kernel capabilities, the word ending in 0111: lowest core in bits 16-23, highest in 24-31); 7 without one (cores 0-2)
+    if not Path(path).exists(): return 7
+    d = Path(path).read_bytes(); a = d.find(b'ACI0')
+    if a < 0 or a + 0x38 > len(d): return 7
+    off, size = struct.unpack_from('<II', d, a + 0x30)
+    for o in range(a + off, min(a + off + size, len(d) - 3), 4):
+        w, = struct.unpack_from('<I', d, o)
+        if w & 0xF == 7:
+            lo, hi = w >> 16 & 0xFF, w >> 24 & 0xFF
+            if lo <= hi < 64: return (1 << (hi + 1)) - (1 << lo)
+    return 7
+
 def npdm(path):   # (system resource size, program ID) from main.npdm; a non-zero system resource means virtual address memory (Engage 16 MB); (0, None) without the file
     if not Path(path).exists(): return 0, None
     d = Path(path).read_bytes(); a = d.find(b'ACI0')
@@ -107,6 +119,7 @@ def facts_of(exefs, romfs, npdm_info=None):
         m['kind'] = {'main': 'the game', 'sdk': 'nnSdk', 'rtld': 'rtld'}.get(p.name) or kind(m)
         del img, syms   # release this module before decompressing the next
     F['sysres'], F['program'] = npdm_info if npdm_info else npdm(exefs / 'main.npdm')
+    F['core_mask'] = npdm_core_mask(exefs / 'main.npdm')
     major = {v.split('_')[0] for v in F['sdkver']}
     F['sdk'] = min((int(v) for v in major if v.isdigit()), default=0)
 
@@ -170,7 +183,7 @@ def write_provisional(pdir, app, f, G, extra_rows=()):
          '# ---- App ----', f'name{T}{name}', f'ipa{T}{ipa_name(name, app)}', f'app_category{T}public.app-category.games', *key('pad_layout'), *key('op_mode'), '',
          '# ---- Versions ----', T.join(['build', f['version'], f['display']] + [f'{m}={F["mods"][m]["bid"]}' for m in mods]), f'package{T}{f["version"]}', f'shader_versions{T}{f["version"]}', '',
          '# ---- Files ----', *key('modules'), f'romfs_marker{T}{marker if marker.isprintable() else ""}', f'zip_store{T}{":".join(store + [".metallib"])}', '',
-         '# ---- Memory ----', *key('mem_reserve'), *key('mem_alias'), *key('mem_stack'), *key('app_pool'), *key('sys_resource'), '',
+         '# ---- Memory ----', *key('mem_reserve'), *key('mem_alias'), *key('mem_stack'), *key('app_pool'), *key('sys_resource'), *key('core_mask'), '',
          '# ---- Shader split ----', *key('shader_groups', " ".join(groups) or "/=romfs"), f'shader_note{T}{name} shaders (provisional profile)']
     L.extend(extra_rows)
     (pdir / 'game.tsv').write_text('\n'.join(L) + '\n', encoding='utf-8')
@@ -224,6 +237,8 @@ def guess(F, hooks=None, nro_imports=()):
                ('main sets a heap of at most the pool − 64 MB' + (f' − {giant // MiB} MB of bss (counted as used memory)' if giant else '') + f': a {heap // MiB} MB heap region')
                if heap_api else 'main never sets a heap (its memory is its own bss): a 256 MB heap region')
     G['mem_reserve'] = (f'{mem[0]:#x}', mem[3]); G['mem_alias'] = (f'{mem[1]:#x}', ''); G['mem_stack'] = ('0x10000000', ''); G['app_pool'] = (f'{mem[2]:#X}'.replace('0X', '0x'), 'Switch 2 application pool estimate (9 GB)' if ounce else '')
+    if F.get('core_mask', 7) != 7:   # a game sizes per-core tables from this mask and indexes them with the core its threads ask for
+        G['core_mask'] = (f'{F["core_mask"]:#x}', 'the cores the NPDM\'s thread capability allows (GetInfo CoreMask; cores 0-2 without the key)')
     G['sys_resource'] = (f'{F["sysres"]:#x}', f'the NPDM declares {F["sysres"] // MiB} MB of system resource' + ('' if F['sysres'] else
                          ': IsVirtualAddressMemoryEnabled is false, as on Horizon (Big Brain Academy: Brain vs. Brain sets a heap only then)'))
 

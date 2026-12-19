@@ -323,8 +323,15 @@ static int cpuw_take(uint64_t s, int add) {   // add: insert; else: remove and s
     return vksm_del(&g_cpuw, s);
 }
 
+// Arm Erratum 3786926: gate RT VkImageView retention on Mali (default 0 = OFF).
+// im->views are already retained for the lifetime of vka_img and destroyed after GPU retirement in img_destroy().
+static inline int mali_keep_rtview_on(void) {
+    return (V.driver_id == VK_DRIVER_ID_ARM_PROPRIETARY || V.mali_staging) && VKA_ENV("DM_VK_MALI_KEEP_RTVIEW", 0);
+}
+
 static void img_destroy(void *arg) {
     vka_img *im = arg;
+    (void)mali_keep_rtview_on;
     if (im->mali_bc_dec && im->bytes) {
         // Subtract live decoded BCn image memory for M9B bcprof
         extern void vka_bc_prof_mem_delta(int64_t delta);
@@ -1185,7 +1192,9 @@ static void gw_add_locked(int kind, uint64_t dst, uint64_t n, uint64_t src, uint
             }
             if (g_gw[i].lo < dst + n && dst < g_gw[i].hi) break;
         }
-    uint8_t *cp = NULL; if (kind == GW_UPDATE && (cp = malloc(n))) memcpy(cp, data, n); else if (kind == GW_UPDATE) kind = GW_OPAQUE;
+    uint8_t *cp = NULL;
+    if (kind == GW_UPDATE && (cp = malloc(n))) memcpy(cp, data, n);
+    else if (kind == GW_UPDATE) kind = GW_OPAQUE;
     g_gw[g_ngw++] = (gw_t){dst, dst + n, src, g_gwseq++, 0, (uint32_t)kind, value, cp, 0};
     gwf_add(&g_gwf, dst, dst + n);   // PEANUTS
     if (kind == GW_OPAQUE && value) { gwf_add(&g_gwtbf, dst, dst + n); atomic_fetch_add_explicit(&g_gw_tb, 1, memory_order_relaxed); }   // PEANUTS: (g_gw_tb)
@@ -1427,6 +1436,25 @@ void vka_tex_gw_sync_cpu_to_gpu(uint64_t addr, uint64_t size, int ro) {
             cur += mapped; rem -= mapped;
         }
         if (!nq) q[nq++] = (m5c_gw_span_t){addr, end};
+    }
+    if (V.mali_staging && VKA_ENV("DM_VK_MALI_GW_SYNC_BLOOM", 1) != 0) {
+        if (!atomic_load_explicit(&g_ngw_atom, memory_order_acquire)) {
+            if (ro) vka_mali_sync_ro(addr, size);
+            else vka_mali_sync_to_gpu_preserve_auth(addr, size);
+            return;
+        }
+        int may_hit = 0;
+        for (int qi = 0; qi < nq; qi++) {
+            if (q[qi].hi <= q[qi].lo || gwf_may_hit(&g_gwf, q[qi].lo, q[qi].hi - q[qi].lo)) {
+                may_hit = 1;
+                break;
+            }
+        }
+        if (!may_hit) {
+            if (ro) vka_mali_sync_ro(addr, size);
+            else vka_mali_sync_to_gpu_preserve_auth(addr, size);
+            return;
+        }
     }
     uint64_t done = vka_done();
     static m5c_gw_span_t *gw_s; static int gw_cap;
@@ -3835,12 +3863,12 @@ void mtl_tex_release(tex_t *t) {
 // PEANUTS begin: dead GPU-written images (issue #1499, Cult of the Lamb; peanuts-docs/reference/rendering.md "Superseded render targets kept until memory runs out"). A GPU-written
 // image is never a prune candidate, and a texture finds an image again only by storage and shape (vka_tex_get's same_shape scan). Unity's dynamic resolution draws its
 // targets at a new size over the same memory (1530x861, 1361x766, 1516x853, ...), so every size made an image and the old ones stayed until the GPU ran out of memory.
-// Every 60 frames, whatever the cache's limit, the dead ones (vktl_dead_kind) are evicted. DM_VK_IMG_DEAD=0 (live): counted and logged only
+// Every 60 frames, whatever the cache's limit, the dead ones (vktl_dead_kind) are evicted. DM_VK_IMG_DEAD=0 (live): counted and logged only (default 0 on Mali staging)
 static void img_dead_sweep_locked(uint64_t cur_frame) {
     static uint64_t next;
     if (cur_frame < next) return;
     next = cur_frame + 60;
-    int on = VKA_ENV("DM_VK_IMG_DEAD", 1);   // (live: VKA_ENV caches it per call site)
+    int on = VKA_ENV("DM_VK_IMG_DEAD", V.mali_staging ? 0 : 1);
     static vka_img **dead; static int cap; int nd = 0, n1 = 0, n2 = 0; uint64_t b1 = 0, b2 = 0;
     if (cap < g_nlive) { vka_img **d = realloc(dead, (size_t)(g_nlive + 256) * sizeof *d); if (!d) return; dead = d; cap = g_nlive + 256; }
     uint64_t done_fence = vka_done();
@@ -5691,7 +5719,7 @@ static VkImageView id_view(int id, VkCommandBuffer cb, uint8_t dim, int storage,
     VkFormat need = storage ? img_view_learn_fmt(ovr ? ovr : vf.vk, im) : VK_FORMAT_UNDEFINED;   // (a storage view in a format the image's list lacks: learned, the image remade below)
     if (storage && im->m.z) { pthread_mutex_lock(&g_tmu); int owned = img_own(im, cb); pthread_mutex_unlock(&g_tmu); if (owned == 2) rewrite_pool_slots_now(im); }   // (a shader image: memory of its own before the draw writes it; vka_tex_id_storage_pending ended the pass)
     if (!storage && im->m.size >= big_min()) { pthread_mutex_lock(&g_tmu); im->nsamp++; pthread_mutex_unlock(&g_tmu); }   // (DM_VK_BIGIMG_MB: bound for sampling)
-    if (storage && (im->rsc || !(im->usage & VK_IMAGE_USAGE_STORAGE_BIT) || need)) { pthread_mutex_lock(&g_tmu); int ok = img_storage_upgrade(im, cb, need); pthread_mutex_unlock(&g_tmu); if (!ok && !(im->usage & VK_IMAGE_USAGE_STORAGE_BIT)) { pthread_mutex_lock(&g_tmu); im_unhold_locked(im); pthread_mutex_unlock(&g_tmu); return VK_NULL_HANDLE; } }
+    if (storage && (im->rsc || !(im->usage & VK_IMAGE_USAGE_STORAGE_BIT) || need)) { pthread_mutex_lock(&g_tmu); int ok = img_storage_upgrade(im, cb, need); pthread_mutex_unlock(&g_tmu); if (!ok && !(im->usage & VK_IMAGE_USAGE_STORAGE_BIT)) { pthread_mutex_lock(&g_tmu); im_unhold_locked(im); pthread_mutex_unlock(&g_tmu); return VK_NULL_HANDLE; } if (ok == 2) rewrite_pool_slots_now(im); }
     // Bound as a shader image the shader writes (the binding's DMSH_VK_BF_RW, or a host pass's output): the GPU writes it (nvn_mtl.m mtl_tex_gpu_owned: ShaderWrite usage), so
     // its storage is no longer its content. Without this a CPU write near a tracked image's pages re-uploaded stale storage over what a compute pass wrote (DKB's 1x1 R16F
     // texture, re-uploaded in the level). A shader image only read is not a write (vka_wbfollow.h wbf_view_writes: Mario Tennis Fever's glyph cache)

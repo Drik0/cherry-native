@@ -48,6 +48,188 @@ CI runs the Peanuts checks on every pull request (`.github/workflows/peanuts.yml
 
 Say what was not checked too.
 
+- **Host unit tests** live in `dm/host/tests/` (e.g. `t_nup_dump.c`, `t_android_gmem.c`, `t_android_pwlist.c`) — run
+  through the repository's own CMake/CTest build, not duplicated here.
+- **Importer tests** live in `dm/peanuts/import/tests/` (`comp_test.c` + `comp_check.py`, checking the compression
+  layer against the reference LZ4). Build the importer standalone for these:
+  `cmake -S dm/peanuts/import -B build && cmake --build build`, then run `./build/comp_test` and
+  `python3 dm/peanuts/import/tests/comp_check.py`.
+- **Importer under AddressSanitizer**: there is no built-in CMake ASan option in
+  `dm/peanuts/import/CMakeLists.txt` today — add it yourself for the check
+  (`cmake -S dm/peanuts/import -B build-asan -DCMAKE_C_FLAGS="-fsanitize=address -fno-omit-frame-pointer"`, then
+  build and run `comp_test`/`nximport_cli` against a representative NSP/XCI). If you add a real ASan build target,
+  that's a small addition worth keeping.
+- **Companion runtime test**: `dm/peanuts/rt/test/rt_test.cpp` — a Linux-host test that loads a real package against
+  fake guest memory and renders PNGs; build with `PEANUTS_RT_TEST` on (see `dm/peanuts/rt/CMakeLists.txt`).
+
+## Coding conventions
+
+- **Keep diffs minimal.** Never reformat or restyle a file you didn't otherwise need to touch.
+- **English everywhere** — code, comments, log messages, UI text — matching the repository's convention, including
+  `[RED] ` as the prefix for anything unimplemented or wrong.
+- **Per-game values stay in profiles**, never hardcoded with a title-ID branch in shared code.
+- **Match the surrounding code's density and style** rather than introducing a new one.
+
+## Commit and PR rules
+
+- **Never commit game files, keys, `.nup`s, packs, shader libraries, or anything extracted from a game.** These stay
+  with the game's own dump/work folder on the device or build machine, never in the repository, never attached to an
+  issue or PR. Logs, screenshots, title IDs, build IDs, and offsets are fine. If you set up a pre-commit hook, have
+  it refuse a commit touching a `.nup`, `.so`, `.lib`, an APK, `prod.keys`, or `title.keys` — belt-and-suspenders on
+  top of the rule above, not a replacement for actually checking what you're staging.
+- **Keep your game dump/work folder outside the repository and git-ignored**, and delete a title's folder once
+  you're done with it rather than letting it accumulate — this is a disk-budget practice, not a licensing one, but it
+  also makes "did I accidentally stage game data" much easier to answer by inspection (there's nothing there to
+  stage).
+- **One change per branch**, based on the stable `dev` branch and rebased on it, never merged in. `dev` carries the
+  next release; `main` moves only at a release, so a pull request never targets `main`.
+- **Commit messages** say what changed and why: the symptom, the cause, the fix, what was measured or checked on the
+  device. No secrets, no local paths, no device serials, no personal identifiers in a committed file.
+- **No binaries.** No `.so`, no APK, no GPU driver, no shader library, no prewarm seed, no pack. Everything is built
+  from source.
+- **Nothing under `dm/third_party/`.** Vendored code is pinned at a version
+  ([dm/third_party/README.md](dm/third_party/README.md)); describe the change you need and the maintainer applies
+  it as a documented version bump.
+- **Switches.** A new environment switch gets its row in `peanuts-docs/reference/env_switches.tsv`. A new default for a `DM_VK_*` switch
+  that can change a game's look or timing ships as a default gate in that row, so every game keeps the default it was
+  checked with until its profile's `baseline` takes the new one. A proven core fix of the replay, one that replaces the
+  per-game rows that worked around it, with A/B runs on a phone across games, becomes the default for every game
+  without a gate ([peanuts-docs/development/development.md, Default gates](peanuts-docs/development/development.md#default-gates)).
+- **Where findings go.** A fact about one game goes in its note (`dm/games/<id>/README.md`). A general mechanism gets
+  an entry in `peanuts-docs/reference/<subsystem>.md` (Symptom, Cause, Fix, Found on), followed by
+  `python3 dm/tools/docs_symptoms.py`. A new game takes its profile, its note and its row in the games table
+  ([dm/games/README.md](dm/games/README.md)).
+- **The PR text.** Fill in the template: what and why, what was checked (tests, games, device, drivers), and which
+  docs changed.
+- **Say what you did not check.** If you only tested on the system driver, or only reached the title screen, say so.
+- **Before opening a pull request**, run `python3 peanuts/scripts/pr_ready.py` from a checkout of the branch (the base is the remote's `dev`;
+  `--base <ref>` names another, `--body <file>` checks a stacked PR's description for `"Depends on: #<n>"`). It exits 1 on what gets a PR sent back:
+  a base that is behind `dev` and conflicts with it, or is built on another PR's head without `"Depends on: #<n>"`, binaries and
+  prewarm seeds, a file over about 10 MB or 200,000 rows, hand edits to generated or maintainer-owned files (the games table and credits in `README.md`,
+  `peanuts-docs/project/README.github.md`, the game catalog, the release list, the issue forms, the chain lock and headers, `nxGames`, a profile's
+  `readiness.tsv`), a new switch or an every-game change together with a game profile, profile faults (`recommend` rows without a comment citing
+  `README.md` or `peanuts-docs/reference`, `build` rows with an empty or `?` display version, iOS-only or unknown `game.tsv` keys such as `pad_layout` and
+  `zip_store .metallib`, 0-byte or headerless tables, a missing game note, or a note whose Status says it plays while Open still lists device checks),
+  em or en dashes, middle dots and bullets in code, and CRLF line endings in `dm/games/`. It also runs `check-publish.sh`
+  and `dm/tools/docs_patches.py --check`, warns about merge commits (a landing squashes them), every-game scope, size, C logic without a test, a missing docs entry
+  and commit authors not on a `users.noreply.github.com` address, and ends with the checks no script can make (device runs on both drivers, gameplay,
+  fps). When a branch touches shared code, it also prints a separate non-blocking impact analysis (also runnable on its own with `--impact`) that
+  counts affected release and source-built profiles, suggests 1 game to regression-check, and asks you to post the regression findings in the PR after
+  following through the changes; for a shader chain change, the per-game impact table of the games `peanuts/scripts/vk_impact.py` measured
+  (`--vk-work <its --work folder>`), or the command that measures them. A PR stacked on another runs it with `--base` set to that PR's head (and
+  `--body` for its description). `--logs <log, folder or zip>` (repeatable; `--fetch` with `--body` also reads the attachments the body links to) checks the
+  device runs against the evidence tiers (Device evidence, above): a new game's run log, no Turnip 27.0.0-R3, the build against the head, for Tier B a Turnip
+  run of 10 minutes, and a `.keys` per driver.
+- **Answer the `pr_ready.py` warnings too**, not only what it exits 1 on: a missing docs entry, C logic with no test
+  touched and an every-game change without its regression run are what review sends back. Independent changes go in
+  separate pull requests even when they share a game or a file, each with its own docs entry and evidence.
+
+### Publishing rules (strict, checked before every push)
+
+`peanuts/scripts/check-publish.sh` must pass before anything is pushed to GitHub or any other shared remote;
+`peanuts/scripts/install-hooks.sh` installs a `commit-msg` and a `pre-push` hook that enforce it.
+
+- **No AI attribution, ever.** The person who submits a change is its author and committer. No AI tool or vendor
+  appears as an author, a committer, a `Co-Authored-By` / `Signed-off-by` / `Assisted-by` trailer, or a "Generated
+  with …" line (Claude, Anthropic, Codex, OpenAI, ChatGPT, Copilot, Gemini, Cursor, Devin, …). A commit that has one
+  is rewritten before it is pushed.
+- **No private data in a committed file.** No LAN addresses, no adb-over-network addresses, no home or mount paths
+  (your home folder, your mount points, Windows user folders), no assistant work folders, no personal e-mail addresses, no hostnames
+  of your own machines. Use placeholders: `<work dir>`, `<your dump folder>`, `<device ip>`.
+- **The public history starts at the import.** Banana Native's history before the fork point stays upstream; the
+  public repository begins with one commit that imports Banana Native at that point (crediting it, its license and
+  its authors in the message and in the README), followed by Peanuts' own commits.
+
+### Release prewarm inputs
+
+For a signed generic-host build, set `PN_PREWARM_SEEDS` to a directory containing
+`<title ID>.seed` for each selected title listed in `peanuts/prewarm-sha256.tsv`.
+The build checks these captures against the recorded SHA-256 values. To reproduce
+a published version, extract its signed APK's `assets/profiles/*.seed` into that
+directory with `unzip -j`. Development builds can collect their own pipelines
+during play when a seed is absent.
+
+### Checks of a release APK
+
+Version numbers, tags, version codes, hotfix branches and the beta channel: [RELEASING.md](peanuts-docs/project/RELEASING.md).
+
+Run both on the APK that is to be published, after it is built and signed:
+
+- `ANDROID_HOME=<the Android SDK> python3 peanuts/scripts/check-min-api.py <apk>` must print "nothing newer than API 33". It lists every platform method
+  and field the app's code calls that is newer than the app's minimum Android version; the compiler does not say so, and such a call closes the app on
+  older phones (0.1.1 and 0.1.2 did, on Android 13). It reads the code without its version checks, so it stays a check at API 33: the calls behind
+  an `SDK_INT >= 33` check would be listed at 31.
+- `ANDROID_HOME=<the Android SDK> python3 dm/tools/tests/test_android_api31.py` must pass. The app installs on Android 12 (minSdk 31): every API 32+
+  call needs an `if (Build.VERSION.SDK_INT >= 33)` check with the call unchanged inside it, and its lint gate requires 0 NewApi and 0 InlinedApi.
+- `python3 peanuts/scripts/check-apk-holes.py <apk>` must print "no holes". Updating an APK in place can leave a replaced entry in the file as dead bytes.
+  Peanuts release-type builds recreate the final archive on every invocation and reuse the build outputs that feed it.
+
+### Build kits
+
+Build kits are developed by [@davdxpx](https://github.com/davdxpx). A remote release APK (`-PnxKits=remote`) carries no game's tables: each game's build kit comes from this repository's kits release of the app's line (`kits` for 0.1.x, `kits-<major>.<minor>` from 0.2.0 on)
+([BUILD-KITS.md](peanuts-docs/development/BUILD-KITS.md)). Every other build bundles the tables as before. A kit is data only: a profile's `patches.py` stays in the APK,
+so a change to it needs an app release.
+
+For developers, `peanuts/scripts/kits.py`:
+
+- `build` makes the release games' kits.
+- `verify` checks every kit, the manifest and the index; `--twice` checks that the same tree makes the same bytes.
+- `equivalence` proves for every game that a remote `tools.zip` with the kit placed over it is the bundled one.
+- `diff` compares two releases: per game unchanged, play only, build, new or gone.
+- `install` puts kits on a test phone without GitHub.
+- `next` drafts a new version of each game that changed, with its authors, and `stamp` ties it to its kit ([The versions](peanuts-docs/development/BUILD-KITS.md#the-versions)).
+- `history`, `published` and `merge` serve the release script.
+- `keygen` makes the signing key once, and `sign` signs the manifest, the index and the history. Both need `openssl`.
+
+Your side, per release, from the release's tree:
+
+```
+python3 peanuts/scripts/kits.py next
+python3 peanuts/scripts/kits.py build --version <version>
+python3 peanuts/scripts/kits.py stamp
+PN_KITS_KEY=<the releases' private key file> peanuts/scripts/release-kits.sh <version> [--dry-run]
+```
+
+then the release APK with `-PnxKits=remote`. `next` and `stamp` write `peanuts/kits/games/`: put the drafts in words for players and commit them before the
+release script, which wants them as committed. Set `PN_PREWARM_SEEDS` for `kits.py build` as for the APK (above). The script checks everything
+and signs before it uploads anything, and a remote APK takes no manifest, index or history without the signature of the key in
+`peanuts/kits/signing-key.pub`. A fix of a game's tables is the same commands from the release's tree with the fixed profile, the script with
+`--only <title ID>`; a fix that changes the tools or a `patches.py` needs an app release, and the script refuses it. The private key stays with whoever publishes the kits, never in the repository; a remote APK is not built without the public key
+(`-PnxKitsKey=<file>` takes a test key).
+
+### The catalogue
+
+A mod for **Get mods** is a file in `peanuts/catalog/<title ID>/` ([BUILD-KITS.md](peanuts-docs/development/BUILD-KITS.md#the-catalogue)), checked by `kits.py mods verify`:
+
+1. Only mods whose makers allow players to download and install them. No paid mods, no copies of other games' content.
+2. The source is the makers' own download page. No upload of a mod elsewhere, no mirror by someone else.
+3. A `works` or a `port` is played on a real device with the versions its row names, said in one sentence. Without a test it is `untested`.
+4. A mod with code (`build`) only with a test run, and the pull request says what its code does.
+5. Makers may have their entry taken out at any time with an issue; it is taken out.
+
+## Using AI agents
+
+You may use coding tools, AI ones included, to prepare a change — but you are its author, you answer for it, and
+nothing in the repository or its history attributes it to a tool (see "Publishing rules" above). The checklist below
+applies to every change however it was produced. See `AGENTS.md` for the compact, machine-facing version.
+
+- **Verify on a real device before reporting something done.** A build succeeding, or code compiling, is not
+  evidence a title boots, a companion loads, or a fix works. Every claim in a status note or commit message should
+  trace back to something actually run on the Thor (or another dual-screen handheld) and watched.
+- **No game data, keys, or anything extracted from a game in a commit** — ever, regardless of how the commit was
+  produced. Print key *names*, never values; describe a crash by address and symbol, never by pasting the game's own
+  decompiled code or assets into a commit, issue, or chat log.
+- **No shader libraries, packs, or `.nup` files get published**, anywhere, by anyone, agent or human — they're
+  derived directly from someone's own game files (see the legal note in `peanuts-docs/project/README.github.md`).
+- **Keep diffs small and reviewable.** A large, speculative, multi-concern change is hard to verify and hard to
+  review. Prefer several small, verified commits to one large unverified one.
+- **Cite the evidence.** A log excerpt, a crash address with its symbolication, a frame-rate measurement, a
+  screenshot filename — something a reviewer (human or otherwise) can check independently, not just a claim that it
+  works.
+- **Respect each upstream's own policy.** The Eden Duo companion runtime is maintained separately, as its own
+  project with its own contribution policy; nothing from this repository is sent to it or to Eden. Changes meant for
+  Banana Native go through its own repository and rules.
+
 ## Large changes
 
 - **Agree on the scope first.** Open an issue before writing a change that adds a device class or a GPU vendor, adds a second implementation of an existing path, or runs to more than about 1,000 lines. A large PR built on an older `dev` can rarely be reviewed or merged, however well it was tested.

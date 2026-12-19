@@ -64,7 +64,7 @@
 #   (SecredUber's 16600 stage shaders have only 3079 distinct control sections, with 6367 cases of same control, different code), so hashing the control alone picks the wrong library.
 # Output: <package dir>/<stage>_<source group>.bin, each record = 'BTCDBTCD' + header (+0x28 control length, +0x2c code length) padded to 0x38 + code area + control section, one copy per key;
 #   map rows have the same columns as D2R's shader_map.tsv (column 5 records where the key first appeared); the answer table has one row per compute shader {"local", "shared"} (shared memory rounded up to 16 bytes, as D2R did).
-# Usage: shader_split.py <RomFS dir> <ExeFS main> <output package dir> <output map> <output answer table> [<output pair table> [<output pipeline pair table (pso_pairs.tsv)> [<DLC RomFS dirs, comma-separated>]]]   Environment J=concurrency (default 8)
+# Usage: shader_split.py <RomFS dir> <ExeFS main> <output package dir> <output map> <output answer table> [<output pair table> [<output pipeline pair table (pso_pairs.tsv)> [<DLC RomFS dirs, comma-separated; or <index>=<dir> each, LIST_SEP-separated (dlc_roots)>]]]   Environment J=concurrency (default 8)
 #   With an update: give RomFS and main as comma-separated lists (base game first, e.g. data/v0/RomFS,data/v327680/RomFS); the output is the union of both versions (see main())
 #   Unity type trees need Unity's common string table, which is taken from the first main
 #   A RomFS or main may be in a NUP file (peanuts-docs/development/android/NUP.md): `game.nup:update/458752/romfs` and `game.nup:update/458752/exefs/main`, read in place through romfs.py; a RomFS given
@@ -1514,7 +1514,7 @@ def cra_jobs(files, parts=64, nros=()):
         import cra
         idx = None
         for _, body in nros:
-            try: idx = cra.Index(body); break
+            try: idx = cra.index(body); break   # the layout the NRO's code reads: today's, else the 2021 one (Mario Golf: Super Rush)
             except cra.Error: continue
         if idx is None: red(f'/{r}: a CRA archive, and none of the game\'s {len(nros)} NROs (DM_NRO_DIR {os.environ.get("DM_NRO_DIR")}, else those a boot stub packs into main) holds its file table')
         es = idx.files()
@@ -1746,19 +1746,62 @@ def pg_sized_shader(d, label):
     return [(f'{label}#PGSO', st, ctl, code)]
 
 MTARC, MTSPK = b'ARC\0', b'SPK\0'
-# PEANUTS(upstream-candidate) begin: detect both ARC v7 entry widths and stream SPK records.
+# PEANUTS(upstream-candidate) begin: detect both ARC v7 entry widths, ARC v9, and stream SPK records.
+def _zlib_header(d):
+    return len(d) >= 2 and (d[0] & 0xf) == 8 and (d[0] >> 4) <= 7 and (d[0] * 256 + d[1]) % 31 == 0
+
 def mtarc_members(d, label):
-    """Capcom MT Framework ARC v7: magic, u16 version, u16 count, then a table.
-    Entries are 0x90 bytes in The Great Ace Attorney Chronicles (128-byte path)
+    """Capcom MT Framework ARC: magic, u16 version, u16 count, then a table.
+    Version 7 entries are 0x90 bytes in The Great Ace Attorney Chronicles (128-byte path)
     and 0x50 bytes in Resident Evil 6 (64-byte path). Four little-endian u32s
     follow the path: type hash, stored size, size (low 29 bits) with flags, offset.
     A member is stored if its sizes match, and zlib-compressed otherwise.
+    Version 9 (Resident Evil HD Remaster: 3,899 archives) has 0x54-byte entries:
+    a 64-byte path, type hash, stored size, size, flags (2 in every entry) and offset;
+    the first member starts at 0x8000. Every member there is a zlib stream, even when
+    the stored size equals the size (a 0x10-byte member is stored in 0x18 bytes).
     """
     import zlib
     if len(d) < 8: red(f'{label}: truncated ARC header')
     ver, n = struct.unpack_from('<HH', d, 4)
-    if ver != 7: red(f'{label}: ARC version {ver}: only version 7 is known')
+    if ver not in (7, 9): red(f'{label}: ARC version {ver}: only versions 7 and 9 are known')
     if not n: return
+
+    def inflate(data, usz, path):
+        dec = zlib.decompressobj()
+        try: out = dec.decompress(data, usz + 1)
+        except zlib.error as e: red(f'{label}#{path}: invalid ARC zlib stream: {e}')
+        if not dec.eof or len(out) != usz:
+            red(f'{label}#{path}: incomplete ARC zlib stream or {len(out):#x} bytes, the entry says {usz:#x}')
+        return out
+
+    if ver == 9:
+        stride, table_end = 0x54, 8 + 0x54 * n
+        if table_end > len(d): red(f'{label}: ARC v9 has no complete directory with in-bounds members')
+        rows = []
+        for i in range(n):
+            o = 8 + stride * i
+            path = d[o:o + 64].split(b'\0', 1)[0].decode('latin-1')
+            stored, size, _flags = struct.unpack_from('<3I', d, o + 68)
+            off, = struct.unpack_from('<I', d, o + 80)
+            if not stored and not size and not off:
+                rows.append((path, 0, 0, 0)); continue   # an empty member needs no offset
+            if off < table_end or off + stored > len(d):
+                red(f'{label}: ARC v9 has no complete directory with in-bounds members')
+            rows.append((path, stored, size, off))
+        for path, stored, size, off in rows:
+            data = d[off:off + stored]
+            if stored != size:
+                data = inflate(data, size, path)
+            elif _zlib_header(data):
+                # A stored-looking v9 member may still be a complete zlib stream of the same length.
+                dec = zlib.decompressobj()
+                try: inflated = dec.decompress(data, size + 1)
+                except zlib.error: inflated = None
+                if inflated is not None and dec.eof and not dec.unused_data and len(inflated) == size: data = inflated
+            if len(data) != size: red(f'{label}#{path}: {len(data):#x} bytes, the entry says {size:#x}')
+            yield path.replace('\\', '/'), data
+        return
 
     def strict(path_size):
         """The table at this width, or None unless every path is printable and non-empty and every entry lies inside the file, after the table and after the entry before it"""
@@ -1812,16 +1855,52 @@ def mtarc_members(d, label):
         if len(data) != usz: red(f'{label}#{path}: {len(data):#x} bytes, the entry says {usz:#x}')
         yield path.replace('\\', '/'), data
 
+def mtspk_headed(d, c):
+    """Whether the control section at c has Resident Evil HD Remaster's 0x20-byte shader header directly in front of it:
+    {the package hash (SPK +4), control + code length, two u32, 0, control length, code length, control length}."""
+    if c < 0x28 or c + 0x708 > len(d): return False
+    h, total, _, _, zero, nctl, ncode, nctl2 = struct.unpack_from('<4s7I', d, c - 0x20)
+    return h == d[4:8] and zero == 0 and nctl >= 0x708 and nctl == nctl2 and total == nctl + ncode \
+        and nctl == struct.unpack_from('<I', d, c + 0x20)[0] and ncode == struct.unpack_from('<I', d, c + 0x704)[0]
+
+def mtspk_headed_shaders(d, label):
+    """Resident Evil HD Remaster's shader packages (sc\\NX_64\\root, Title and Game, each the only member of sa/NX_64/<name>.arc, ARC version 9: 1,726, 56 and 17,322 shaders): every shader is a
+    record of variable-length binding data, then a 0x20-byte header (mtspk_headed), then the control section (0x850 bytes on SDK 5) and directly after it the code area. The records are not
+    back to back, so each control section is found by its magic and accepted only with that header in front of it; every control magic in the package must belong to one. Paired as
+    single-stage programs (separable_pairs), as the other SPK forms. Records are yielded one at a time, as in mtspk_shaders."""
+    c, end, n, read = d.find(CTL_MAGIC), 8, d.count(CTL_MAGIC), 0
+    while c >= 0:
+        if c < end + 0x20 or not mtspk_headed(d, c): red(f'{label} SPK: control section at {c:#x} without a shader header')
+        nctl, ncode = struct.unpack_from('<2I', d, c - 0x0c)
+        g = c + nctl
+        if ncode < 0x34 or g + ncode > len(d) or d[g:g + 4] != GFX_MAGIC: red(f'{label} SPK: no graphics code area after the control at {c:#x}')
+        ctl, code = d[c:g], d[g:g + ncode]
+        st = sph_stage(code)
+        why = check(label, st, ctl, code) if st else 'no stage in the SPH'
+        if why: red(f'{label} SPK @{c:#x}: {why}')
+        yield f'{label}#MTSPK@{c:#x}', st, ctl, code
+        read += 1
+        end = g + ncode
+        c = d.find(CTL_MAGIC, end)
+    if read != n: red(f'{label} SPK: {n} control magics, {read} shaders read')
+
 def mtspk_shaders(d, label):
     """MT Framework's shader package ('SPK\\0'; The Great Ace Attorney Chronicles keeps its only one, sc\\NX_64\\root, in sa/NX_64/root.arc): after the package's tables every shader is a
     code area followed directly by its control section, back to back to the end of the file (230 vertex shaders, then 230 pixel shaders). Each control section names its code length (+0x704),
     so the code area is the bytes right before it, and every block must start where the previous one ended. The tables that say which vertex and pixel shaders the engine combines are not
     read, so the shaders are paired as single-stage programs (separable_pairs).
     Resident Evil 6 (SDK 6.5.0) uses the same control and code layout in its four
-    packages. Records are yielded one at a time, so mtarc_shaders adds them to its
-    list without first building a second list of the package (GameStage is 424 MB).
+    packages. Resident Evil HD Remaster's packages carry a header in front of each
+    control section instead (mtspk_headed_shaders). Records are yielded one at a time,
+    so mtarc_shaders adds them to its list without first building a second list of the
+    package (GameStage is 424 MB).
     """
-    end, c = None, d.find(CTL_MAGIC)
+    c = d.find(CTL_MAGIC)
+    if c < 0: red(f'{label} SPK: no shader control section')
+    if mtspk_headed(d, c):
+        yield from mtspk_headed_shaders(d, label)
+        return
+    end = None
     while c >= 0:
         nctl, ncode = struct.unpack_from('<I', d, c + 0x20)[0], struct.unpack_from('<I', d, c + 0x704)[0]
         a = c - ncode
@@ -2486,21 +2565,25 @@ def mgfx_effect(d, p, label):
     indices, u8 count + attributes {name, u8 usage, u8 index, i16 location}}; the bytecode is u32 control length, the control section, u32 code length, the code area. Then the parameters and the
     techniques and passes, read to the end so that a misread shows: a pass names its vertex and pixel shader by index, 255 for none. → [(label, stage, ctl, code)], or None when the header is not
     version 8's or its first shader is not an NVN one (four bytes 'MGFX' anywhere in a main).
+    Version 10 (Kynseed: MonoGame 3.8.1+, 31 XNB files in Content) is version 8's layout with u32 counts (constant buffers, their parameters, shaders, parameters, annotations, techniques, passes) and
+    u32 pass shader indices (0xffffffff for none), and the XNB effect ends in a second 'MGFX'.
     Version 5 (Bastion: MonoGame 3.0's EffectReader, 24 XNB files in Content/Effects and 7 .dx11.mgfxo files in Resources) has no effect key and no constant buffer names, each shader's
     bytecode is a whole GLSLC output of one stage, and its shaders are written in MonoGame's DirectX layout: no sampler names and no attribute list"""
-    v5 = d[p + 4:p + 5] == b'\x05'
-    if d[p + 4:p + 5] != b'\x08' and not v5: return None
+    v5, v10 = d[p + 4:p + 5] == b'\x05', d[p + 4:p + 5] == b'\x0a'
+    if d[p + 4:p + 5] != b'\x08' and not v5 and not v10: return None
     r = _Rd(d, p + (6 if v5 else 10))
+    count = (lambda: r.un('<I')) if v10 else r.u8   # version 10 writes every count and shader index as u32
+    none = 0xffffffff if v10 else 255
     try:
-        for _ in range(r.u8()):
+        for _ in range(count()):
             if not v5: r.str()
-            r.raw(2); r.raw(3 * r.u8())
-        if d[r.p + 6:r.p + 10] != b'\x91\x68\x86\x19' if v5 else d[r.p + 10:r.p + 14] != CTL_MAGIC: return None   # shader count, then the first shader's stage, length (and control length)
-    except IndexError: return None
+            r.raw(2); r.raw((6 if v10 else 3) * count())
+        if d[r.p + 6:r.p + 10] != b'\x91\x68\x86\x19' if v5 else d[r.p + (13 if v10 else 10):r.p + (17 if v10 else 14)] != CTL_MAGIC: return None   # shader count, then the first shader's stage, length (and control length)
+    except (IndexError, struct.error): return None   # a stray 'MGFX' whose version-10 counts run past the data
     def no_annotations():
-        if r.u8(): red(f'{label} MGFX @{p:#x}: annotations (MonoGame writes none)')
+        if count(): red(f'{label} MGFX @{p:#x}: annotations (MonoGame writes none)')
     out = []
-    for i in range(r.u8()):
+    for i in range(count()):
         vs, n = r.u8(), r.un('<I')
         if r.p + n > len(d):   # a shader whose length runs past the data: a stray 'MGFX' in other content, not an effect
             if label.endswith('.xnb'): red(f'{label} MGFX @{p:#x}: shader {i} claims {n:#x} bytes past the end of the file')
@@ -2527,7 +2610,7 @@ def mgfx_effect(d, p, label):
         if not v5:
             for _ in range(r.u8()): r.str(); r.raw(4)
     def params():   # {u8 class, u8 type, name, semantic, annotations, u8 rows, u8 columns, elements, struct members, the value when it has neither} each → how many
-        n = r.u8()
+        n = count()
         for _ in range(n):
             typ = r.raw(2)[1]; r.str(); r.str(); no_annotations()
             rows, cols = r.u8(), r.u8()
@@ -2536,21 +2619,22 @@ def mgfx_effect(d, p, label):
             elif typ == 4: r.str()
         return n
     params()
-    for _ in range(r.u8()):   # techniques
+    for _ in range(count()):   # techniques
         r.str(); no_annotations()
-        for _ in range(r.u8()):   # passes: name, annotations, vertex / pixel shader index, then the blend, depth-stencil and rasterizer states when present
-            r.str(); no_annotations(); v, f = r.u8(), r.u8()
-            if v != 255 and v >= len(out) or f != 255 and f >= len(out): red(f'{label} MGFX @{p:#x}: a pass names shader {v} / {f} of {len(out)}')
+        for _ in range(count()):   # passes: name, annotations, vertex / pixel shader index, then the blend, depth-stencil and rasterizer states when present
+            r.str(); no_annotations(); v, f = count(), count()
+            if v != none and v >= len(out) or f != none and f >= len(out): red(f'{label} MGFX @{p:#x}: a pass names shader {v} / {f} of {len(out)}')
             for n in (18, 25, 12):
                 if r.u8(): r.raw(n)
     # in Bastion's 24 XNB files the length in front of 'MGFX' (EffectReader reads that many bytes) runs to the file's end, about 0xff0 bytes past the effect, all zeros
-    if r.p > len(d) or label.endswith('.xnb') and d[r.p:].strip(b'\0'): red(f'{label} MGFX @{p:#x}: the effect ends at {r.p:#x}, the file at {len(d):#x}')
+    tail = d[r.p:].strip(b'\0')   # version 10's XNB effects end in a second 'MGFX'
+    if r.p > len(d) or label.endswith('.xnb') and tail and not (v10 and tail == MGFX): red(f'{label} MGFX @{p:#x}: the effect ends at {r.p:#x}, the file at {len(d):#x}')
     return out
 
 def mgfx_shaders(d, label):
     out = []
     for m in re.finditer(MGFX, d): out += mgfx_effect(d, m.start(), label) or []
-    if label.endswith('.xnb') and b'EffectReader' in d[:0x200] and not out: red(f'{label}: an XNB effect without an MGFX version 5 or 8 effect of NVN shaders')
+    if label.endswith('.xnb') and b'EffectReader' in d[:0x200] and not out: red(f'{label}: an XNB effect without an MGFX version 5, 8 or 10 effect of NVN shaders')
     return out
 
 def rel_targets(img):
@@ -2678,7 +2762,9 @@ def raw_shaders(d, label, known=()):
         if (0 if first == 0xa8 else 0x760) < size <= len(d) - m.start(): skip.append((m.start(), m.start() + size))
     for m in re.finditer(b'BNSH\0\0\0\0', d): skip.append((m.start(), m.start() + struct.unpack_from('<I', d, m.start() + 0x1c)[0]))
     nx = nxsh_in(d, label, skip)   # PEANUTS(upstream-candidate): Media.Vision's NX?S containers, read by their headers (Digimon Story Time Stranger: 202 in main)
-    ctls = [c for m in re.finditer(re.escape(CTL_MAGIC), d) if not (c := m.start()) & 3 and not any(a <= c < b for a, b in skip) and d[c:c + struct.unpack_from('<I', d, c + 0x20)[0]] not in known]
+    # 350: an aligned match needs its header's +0x704 word inside main too, as an unaligned one does: Elden Ring's main has a control magic 0x224 bytes before its end,
+    # whose header read stopped the split (struct.error past the buffer)
+    ctls = [c for m in re.finditer(re.escape(CTL_MAGIC), d) if not (c := m.start()) & 3 and c + 0x708 <= len(d) and not any(a <= c < b for a, b in skip) and d[c:c + struct.unpack_from('<I', d, c + 0x20)[0]] not in known]
     # PEANUTS(upstream-candidate): the rest of FINAL FANTASY XII THE ZODIAC AGE's offline programs sit at offsets that are not 4-byte aligned (control 0xfca50d with its code area at 0xfca30d,
     # control 0xfd1699 with its code area at 0xfd1599), which the aligned scan above never looks at. Such a match is collected with the same skip ranges and known filter and taken only by the
     # neighbour rule at the end: no data record points at an unaligned control section and the game's code builds the address of none, so the table lookup and the built-address evidence stay
@@ -2858,8 +2944,12 @@ def frostbite_jobs(files, parts=64):
     jobs, taken = [], set()
     for root in sorted(roots):
         if not frostbite.is_frostbite(root): continue
-        res = frostbite.resources(root, frostbite.COMPILED_BYTECODE)
         rel_of = {p: r for p, r in files if p.startswith(root)}
+        # PEANUTS: tables that do not describe their files end the split as a damaged game file, with the file's name, and not as a bare ValueError that the
+        # build's card answers with a Retry that stops at the same place every time (PrepareText.toolStopped; as damaged() for Trinity, GitHub issue #561)
+        try: res = frostbite.resources(root, frostbite.COMPILED_BYTECODE)
+        except frostbite.Damaged as e:
+            red(f'/{rel_of.get(e.path, os.path.relpath(e.path, root))}: the game file is damaged: it is not what the game\'s tables say ({e}). Copy or dump the game again, then import it again')
         taken |= {p for p in rel_of if p.endswith(('.toc', '.cas'))}
         by_cas = collections.defaultdict(list)
         for (cas, off, stored), (size, name) in res.items(): by_cas[cas].append((off, stored, size, name))
@@ -3167,10 +3257,15 @@ def ue_legacy_jobs(files, parts=64, mains=(), names=None):   # PEANUTS(upstream-
         try: return key_of(p)
         except (OSError, ValueError, struct.error): return None
     def inline(p):
-        try: return uepak.inline_shaders(p, key(p)) is True
-        except (OSError, ValueError, struct.error): return False
-    paks = [(p, r) for p, r in files if p.endswith('.pak') and inline(p)]
-    if not paks: return [], set()
+        try: return uepak.inline_shaders(p, key(p))
+        except (OSError, ValueError, struct.error): return None
+    paks, archived = [], set()
+    for p, r in files:
+        if not p.endswith('.pak'): continue
+        kind = inline(p)
+        if kind is True: paks.append((p, r))
+        elif kind is False: archived.add(p)   # main_shaders reads these code archives; a raw scan can mistake embedded bytes for standalone NVN records
+    if not paks: return [], archived
     view, keys, mounts = {}, {}, {}   # PEANUTS(upstream-candidate): mounts for targeted member matching
     for p, r in sorted(paks, key=lambda x: (x[1].endswith('_P.pak'), x[1])):   # patch paks last, so they replace; one view per pak folder (one per version given)
         try:   # all of a pak's names or none: a patch pak read halfway would still replace the base pak's files
@@ -3188,7 +3283,7 @@ def ue_legacy_jobs(files, parts=64, mains=(), names=None):   # PEANUTS(upstream-
             view = keep
         elif want_m:
             print(f'[RED] targeted UE pak: {len(want_m - found_m):,} of the map\'s pak members were not found; every member is read', flush=True)
-    chunks, taken, folders = {}, {p for p, _ in paks}, {os.path.dirname(p) for p, _ in paks}
+    chunks, taken, folders = {}, archived | {p for p, _ in paks}, {os.path.dirname(p) for p, _ in paks}
     for p, r in sorted(((p, r) for p, r in files if p.endswith('.utoc') and os.path.dirname(p) in folders), key=lambda x: uepak.mount_order(x[0])):
         try: t = uepak.Toc(p)
         except (OSError, ValueError, struct.error) as e: print(f'[RED] /{r}: the container cannot be read ({e}); its shaders are left out', flush=True); continue
@@ -3512,6 +3607,34 @@ def arh_shaders(path, rel, entries, out):
             monolith_shaders(data, f'/{rel}{name}', out)
 
 
+SPOOL_OUT = int(os.environ.get('DM_SPLIT_SPOOL', 256 << 20))   # bytes: a loose zstd or gzip file that grows past this is decoded into a temporary file and read through a mapping (BananaNative #815)
+
+def spooled(blocks):
+    """The decoded blocks as one buffer: bytes, or past SPOOL_OUT a mapping of a temporary file, so a large loose file is never held in memory whole"""
+    import tempfile, mmap
+    with tempfile.SpooledTemporaryFile(max_size=SPOOL_OUT) as t:
+        for b in blocks: t.write(b)
+        n = t.tell()
+        if n <= SPOOL_OUT: t.seek(0); return t.read()
+        t.rollover(); t.flush()
+        return mmap.mmap(t.fileno(), 0, access=mmap.ACCESS_READ)
+
+def zstd_blocks(path, options):
+    """A zstd file's frames decoded piece by piece (skippable and empty frames give nothing); a cut file is an error, as zstd.decompress makes it"""
+    zstd = zstd_mod(); dec = None
+    with open(path, 'rb') as f:
+        while b := f.read(1 << 20):
+            while b:
+                if dec is None: dec = zstd.ZstdDecompressor(**options)
+                out = dec.decompress(b, 4 << 20)
+                while True:
+                    if out: yield out
+                    if dec.eof or dec.needs_input: break
+                    out = dec.decompress(b'', 4 << 20)
+                if not dec.eof: break
+                b, dec = dec.unused_data, None
+    if dec is not None: raise zstd.ZstdError(f'{path}: compressed data ended before the end of its last frame')
+
 GZIP_FLOOR = 1 << 30   # ungzip's budget for any file: deflate reaches about 1000x on repetitive data, and a file over budget counts as unreadable, which stops a registered game's build even if it holds no shaders
 
 def ungzip(d, label):
@@ -3519,10 +3642,15 @@ def ungzip(d, label):
     import gzip, io
     limit = max(GZIP_FLOOR, NEST * len(d))
     try:
-        with gzip.GzipFile(fileobj=io.BytesIO(d)) as stream: out = stream.read(limit + 1)
-    except (OSError, EOFError, zlib.error) as e: red(f'{label}: invalid gzip stream ({e})')
-    if len(out) > limit: red(f'{label}: gzip stream expands beyond its {limit:#x} byte budget')
-    return out
+        with gzip.GzipFile(fileobj=io.BytesIO(d)) as stream:
+            def blocks():
+                n = 0
+                while b := stream.read(1 << 20):
+                    n += len(b)
+                    if n > limit: red(f'{label}: gzip stream expands beyond its {limit:#x} byte budget')
+                    yield b
+            return spooled(blocks())
+    except (OSError, EOFError, zlib.error) as e: return red(f'{label}: invalid gzip stream ({e})')
 
 
 # PEANUTS begin: Yaz0 in C (dm/peanuts/pack_worker/nxyaz0.c) where this Python has the module: the phone's Python home (lib-dynload), the PC builder's peanuts/.build/pymod
@@ -3609,7 +3737,12 @@ _ZSTD_CMD = shutil.which('zstd')
 def unzs(path):
     """A zstd file decompressed: frames without a dictionary through the zstd command as before (fed the bytes: inside a RomFS image the path is not a file the command can open),
     frames that name one with that dictionary from ZDICTS"""
-    d = open(path, 'rb').read()
+    if os.path.getsize(path) >= SPOOL_OUT // 16:   # it may decode past SPOOL_OUT: piece by piece
+        with open(path, 'rb') as f: did = zs_dict_id(f.read(64))
+        if did and did not in ZDICTS: red(f'{path}: a frame needs zstd dictionary {did}, which Pack/ZsDic.pack.zs does not have')
+        if did and did not in _ZD: _ZD[did] = zstd_mod().ZstdDict(ZDICTS[did])
+        return spooled(zstd_blocks(path, {'zstd_dict': _ZD[did]} if did else {}))
+    with open(path, 'rb') as f: d = f.read()
     did = zs_dict_id(d)
     if not did:
         if _ZSTD_CMD: return subprocess.run([_ZSTD_CMD, '-d', '-c', '-q'], input=d, capture_output=True, check=True).stdout
@@ -3662,6 +3795,10 @@ def chained(d):
     try: return b''.join(zstd_mod().decompress(c) if c[:4] == ZSTD_MAGIC else c for c in chunks)
     except MemoryError: raise
     except Exception: return None
+
+def ue_pak_footer(d):
+    """Whether the blob ends in an Unreal pak footer (uepak.magic_back's places of the magic)"""
+    return any(len(d) >= back and d[len(d) - back:len(d) - back + 4] == struct.pack('<I', uepak.PAK_MAGIC) for back in (0x2c, 0xc8, 0xcc, 0xcd))
 
 def bigant_shaders(d, label):
     """PEANUTS(upstream-candidate): Big Ant Studios' shader blob (Tiebreak: one RomFS file, 76.8 MB decoded, 5,729 graphics and 154 compute shaders): control sections and a pool of code areas
@@ -3759,6 +3896,9 @@ def unity_compute(x, base, trees):
                         # PEANUTS(upstream-candidate): a kernel variant with 0 bytes of code is no program (My Time at Sandrock's `shader` bundle: SkyboxCompute's
                         # CubemapFilteringSecondPassCS). unity_program raised on it, and the whole file went as unreadable, its 152 Shader objects with it
                         if not u['code']: empty.append(where); continue
+                        # PEANUTS(upstream-candidate): a DirectX program (Unity 5.5, Ben 10: EyeHistogram also carries its D3D11 variant) is another platform's, never NVN's.
+                        # unity_program raised on it, and the whole file went as unreadable, its Shader objects with it
+                        if bytes(u['code'][:4]) == b'DXBC': continue
                         out.extend((where, st, ctl, cd) for st, ctl, cd in unity_program(u['code'], where, 'cs'))
         if empty: print(f'unity compute: {len(empty)} kernel variant(s) without code left out (first: {empty[0]})', flush=True)   # PEANUTS(upstream-candidate): counted, not silent
     except unityfs.NoTree as e:
@@ -3916,7 +4056,8 @@ def scan_blob(d, label, out, depth=0, left=None):
     # PEANUTS(upstream-candidate): Big Ant Studios' shader blob (Tiebreak), read only where no other reader found a shader and the blob holds no BNSH file or GLSLC output, so other games' tables stay as they were.
     # Never in main, which has its own readers after this one (raw_shaders, glslc_shaders): in Xenoblade Chronicles: Definitive Edition's main it paired one more control section
     # beside the six of its SLCT, the split's table then differed from the profile's and every phone build stopped (#1381)
-    if len(out) == had and not label.startswith('main') and CTL_MAGIC in d and b'BNSH\0\0\0\0' not in d and b'\x91\x68\x86\x19' not in d: out.extend(bigant_shaders(d, label))
+    # Never an Unreal pak: its shaders are read from the pak itself (uepak.py), and in Biomutant's update pak this reader paired one of 4,355 control sections and the split stopped
+    if len(out) == had and not label.startswith('main') and not ue_pak_footer(d) and CTL_MAGIC in d and b'BNSH\0\0\0\0' not in d and b'\x91\x68\x86\x19' not in d: out.extend(bigant_shaders(d, label))
 
 def group(label):
     """source group (second half of the package file name)"""
@@ -4483,6 +4624,38 @@ def scan_file_in(args):
     finally:
         if large and LARGE_LOCK is not None: LARGE_LOCK.release()   # PEANUTS(upstream-candidate): large already implies the lock exists
 
+STREAM_FILE = int(os.environ.get('DM_SPLIT_STREAM', 64 << 20))   # bytes: a plain file this large is searched for a control section in pieces before it is read whole
+WHOLE_MAX = int(os.environ.get('DM_SPLIT_WHOLE', 2 << 30))   # bytes: a file this large is mapped, never read into memory
+PACKED_HEADS = (b'SHN!', b'HCPS', b'xbc1', b'DRSM', b'cmp\0', b'Yaz0', b'SARC', b'NARC', b'PACx', b'MuxF', b'BND4', b'CGSB', b'DCX\0', b'NNDX', b'MSHD', b'NDSR', b'NDVE', b'ROUL', b'BAHS',
+                b'VIPR', b'DAT\0', b'Unit', b'XNBn', b'.tfx')   # first bytes of the files scan_buffer opens by their format: packed members, or a reader that must say what is wrong
+
+def plain_head(path, head):
+    """Whether no reader opens the file by its first bytes: a program in it then lies there as it is, with its control section"""
+    return not (head[:4] in PACKED_HEADS or head[:3] in (b'XNB', b'\x1f\x8b\x08') or head[4:8] in (ZSTD_MAGIC, LZ4_FRAME_MAGIC) or path.endswith('.gz')
+                or 17 <= int.from_bytes(head[8:12], 'big') <= 22)   # the last: a Unity serialized file (unityfs.is_serialized)
+
+def holds_control(path, rel):
+    """Whether a file holds a control section: its magic, then its version (0xc9 in NVN2, 1 in NVN; any below 0x100 is taken, as the magic alone occurs by chance in some GB of
+    textures). Read in pieces: The Witcher 3's 22 GB texture.cache and 19 GB buffers.bundle were read whole and ended the phone's split with MemoryError"""
+    keep, pos, at = b'', 0, InFile('/' + rel, os.path.getsize(path))
+    with open(path, 'rb') as f:
+        while b := f.read(8 << 20):
+            d = keep + b; i = d.find(CTL_MAGIC)
+            while 0 <= i <= len(d) - 8:
+                if struct.unpack_from('<I', d, i + 4)[0] < 0x100: return True
+                i = d.find(CTL_MAGIC, i + 4)
+            keep = d[-7:]; pos += len(b); at.now(pos)
+    return False
+
+def whole_bytes(path):
+    """A file's bytes: read, or mapped when it is WHOLE_MAX or larger or memory does not take it (a compressed .nup file then goes through a temporary file)"""
+    from romfs import mapped_bytes
+    with open(path, 'rb') as f:
+        if os.path.getsize(path) < WHOLE_MAX:
+            try: return f.read()
+            except MemoryError: pass
+        return mapped_bytes(f)
+
 def scan_whole(path, rel, head, found, trees):   # scan_file_in for a file no archive reader took: read whole, decoded by its first bytes, then scanned
     if head[:8] == b'UnityFS\0':
         import unityfs
@@ -4491,6 +4664,7 @@ def scan_whole(path, rel, head, found, trees):   # scan_file_in for a file no ar
                 pairs = _unity_shaders_iter(unityfs.iter_bundle_files(f, only_serialized=True), '/' + rel, found, trees if not TREES else dict(TREES))
         except unityfs.NoTree: return rel, {}, set(), 'defer'
         return rel, uniq_keys(found), var_pairs(found) | {(a, b, 'prog') for a, b in pairs}, trees
+    if head[:4] != ZSTD_MAGIC and os.path.getsize(path) >= STREAM_FILE and plain_head(path, head) and not holds_control(path, rel): return rel, {}, set(), {}
     d, kind = plain_blob(path, rel, head)   # PEANUTS: on-device split support — plain_blob factored out below for direct_file's reuse (see file header)
     if kind == 'shn':   # PEANUTS: upstream's SHN! branch, through plain_blob
         found += shn_shaders(d, '/' + rel)
@@ -4528,8 +4702,7 @@ def plain_blob(path, rel, head):
     asked for 900 it did not have), Yaz0. → (the bytes, kind): kind 'monolith' for a loose Monolith container (HCPS / XBC1 / DRSM / cmp-zlib, which Xenoblade DE ships without an ARH/ARD
     archive; the generic prefilter would drop even HCPS), 'phyre' for a Phyre program, else None (the bytes then unsized and Yaz0-decoded, for the probes that follow)"""
     if head[:4] == ZSTD_MAGIC: d = unzs(path)
-    else:
-        with open(path, 'rb') as f: d = f.read()
+    else: d = whole_bytes(path)
     if d[:4] == b'SHN!': return d, 'shn'   # PEANUTS: upstream's shader archive of its own reader (shn_shaders), asked before the gzip probe as upstream's scan_whole asked
     if d[:3] == b'\x1f\x8b\x08': d = ungzip(d, '/' + rel); head = d[:16]
     if head[4:5] == b'\x78' and path.endswith('.gz') and (z := gust_gz(d)) is not None: d = z
@@ -5121,6 +5294,20 @@ def path_list(arg):
     try: there = os.path.exists(arg)
     except ValueError: there = False   # a list whose first part names a file that is no .nup
     return [arg] if there else arg.split(',')
+
+
+INDEXED = re.compile(r'([0-9]+)=(.+)', re.S)   # an add-on root with its index: pack_android.py's <index>=<root>
+
+def dlc_roots(arg):
+    """[(name, root)] of the DLC argument. An add-on's files are tagged aoc/<name>/..., its index (the name the profile's tables and the host's DM_AOC_DIR give
+    it): an entry <index>=<root> that names nothing there gives it (pack_android.py, whose roots end in romfs: <file>.nup:addon/<title ID>/romfs,
+    dlc/<title ID>/0/romfs), and a list of those is parted at LIST_SEP only; else None, the root's own name (the phone's nsp-direct.tsv:aoc/<index>, the Mac
+    script's aoc/<index>.img), the list read by path_list as before"""
+    def indexed(e):
+        try: return INDEXED.fullmatch(e) if not os.path.exists(e) else None
+        except ValueError: return None   # a list whose first part names a file that is no .nup (path_list)
+    parts = arg.split(LIST_SEP) if indexed(arg.split(LIST_SEP)[0]) else path_list(arg)
+    return [(m[1], m[2]) if (m := indexed(e)) else (None, e) for e in parts]
 # PEANUTS end
 
 
@@ -5177,11 +5364,21 @@ def split_once():   # PEANUTS: was main(); its outputs are written by save
     romfs_l, main_l, pkg, mapout, factsout = sys.argv[1:6]
     pairsout = sys.argv[6] if len(sys.argv) > 6 else None
     psopairsout = sys.argv[7] if len(sys.argv) > 7 else None   # pso_pairs.tsv: supplemental BAHS program variations and legacy Unity pass-input covers
-    dlc_v = path_list(sys.argv[8]) if len(sys.argv) > 8 and sys.argv[8] else []   # extra content has no ExeFS; each root is the extracted DLC index (PEANUTS: path_list, was split(','))
+    if len(sys.argv) > 8 and sys.argv[8] == '--dump':   # PEANUTS (#1570): the add-ons the game dump holds (a folder or a .nup), found by pack_dump, each with its index
+        if len(sys.argv) != 10: red('--dump requires one game dump path')
+        from pathlib import Path
+        sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'scripts'))
+        import pack_dump
+        try: app, _, found = pack_dump.scan(Path(sys.argv[9]))
+        except pack_dump.Error as e: red(str(e))
+        addons = [(str(pack_dump.dlc_index(tid, app)), str(found[tid])) for tid in sorted(found)]
+    else:   # extra content has no ExeFS; each root is the extracted DLC index, or is given it (dlc_roots) (PEANUTS: path_list, was split(','))
+        addons = dlc_roots(sys.argv[8]) if len(sys.argv) > 8 and sys.argv[8] else []
+    dlc_n, dlc_v = zip(*addons) if addons else ((), ())
     # Several versions (base game + update): the RomFS and main arguments are comma-separated and paired one to one; the output is their union (keys are content hashes, shaders shared by versions appear once).
     # The first version's source column is unchanged; later versions are prefixed with their workspace directory name (e.g. v327680): /v327680/Shader/…, main@v327680. They sort after the first version, so existing rows keep their package indices.
     romfs_v, main_v = [nup.default_romfs(r) for r in path_list(romfs_l)], path_list(main_l)   # PEANUTS: path_list (was split(',')): a path may hold a comma
-    dlc_v = [nup.default_romfs(r) for r in dlc_v]
+    dlc_v = [nup.default_romfs(root) for _, root in addons]
     if len(romfs_v) != len(main_v): red(f'{len(romfs_v)} RomFS and {len(main_v)} main: they must pair one to one')
     os.environ['DM_SPLIT_MAINS'] = '\n'.join(main_v[::-1])   # PEANUTS: the newest main first, for the readers that need main in the pool's workers (ea_main_image)
     files, results, common, dumps, nros = [], [], None, [], []
@@ -5239,14 +5436,16 @@ def split_once():   # PEANUTS: was main(); its outputs are written by save
             if nm not in v1_names: found += ue_shaders(open(os.path.join(ued, nm), 'rb').read(), f'/ue_shaders/{nm}')   # PEANUTS: v1_names were taken above
         ue_archived = ue_archived or bool(names)   # PEANUTS
         results.append(('main', last_entries(found), var_pairs(found), {}))
-    for romfs in dlc_v:
+    for given, romfs in zip(dlc_n, dlc_v):
         name = os.path.basename(os.path.normpath(romfs))
-        tag = 'aoc/' + (name.removesuffix('.img') if is_image(romfs) else name)
+        tag = 'aoc/' + (given or (name.removesuffix('.img') if is_image(romfs) else name))
         files += sorted(((os.path.join(dp, f), tag + '/' + posix_rel(os.path.join(dp, f), romfs)) for dp, _, fs in os.walk(romfs) for f in fs), key=lambda t: t[1])   # by the '/' path: the same order on every system
     zdicts = {k: v for r in romfs_v + dlc_v for k, v in zs_dicts(r).items()}   # Tears of the Kingdom's zstd dictionaries (zs_dicts)
     J = int(os.environ.get('J', '8'))
     rd = os.environ.get('DM_SPLIT_RESUME')   # the phone's split (PackService): kept results from a stopped run
-    inputs = sys.argv[1:3] + sys.argv[8:]   # the inputs only (RomFS, main and DLC; not the output paths), and main's size and time with the jobs: main gives Unity's common strings to every scan
+    # the inputs only (RomFS, main and DLC; not the output paths), and main's size and time with the jobs: main gives Unity's common strings to every scan. With --dump
+    # (#1570) the add-ons it found, each with its index (the index tags their files); else the argument as given, so a kept split of such a call stays valid
+    inputs = sys.argv[1:3] + ([f'{n}={r}' for n, r in zip(dlc_n, dlc_v)] if sys.argv[8:9] == ['--dump'] else sys.argv[8:])
     mains = [(m, 'main') for m in main_v]
     targeted = os.environ.get('DM_SPLIT_TARGETED') == '1'
     out = None
@@ -5518,12 +5717,13 @@ def scan_jobs(files, want=None, mains=(), nros=(), ue_archived=False):   # PEANU
     t2_jobs, t2s = ttarch2_jobs(by_head)
     bl_jobs, bls = shader_readers.ssr_bl.jobs(files, mains)   # PEANUTS: Tactics Ogre: Reborn's scrambled BL Shader.dat archive
     tg_jobs, tgs = shader_readers.ssr_tiger.jobs(_SS, by_head)   # Tomb Raider: Definitive Edition's TAFS .tiger sets
+    id_jobs, idcls = shader_readers.ssr_idcl.jobs(_SS, by_head)   # PEANUTS: DOOM Eternal's id Tech 7 IDCL v12 .resources archives
     # PEANUTS: Schedule package ranges alongside other split jobs.
-    big += pak_jobs + tr_jobs + ue_jobs + bd_jobs + arc_jobs + pz_jobs + ck_jobs + d3_jobs + cr_jobs + zp_jobs + ah_jobs + fb_jobs + pd_jobs + mv_jobs + tt_jobs + t2_jobs + bl_jobs + vc_jobs + tg_jobs   # PEANUTS: + mv_jobs, + tt_jobs
+    big += pak_jobs + tr_jobs + ue_jobs + bd_jobs + arc_jobs + pz_jobs + ck_jobs + d3_jobs + cr_jobs + zp_jobs + ah_jobs + fb_jobs + pd_jobs + mv_jobs + tt_jobs + t2_jobs + bl_jobs + vc_jobs + tg_jobs + id_jobs   # PEANUTS: + mv_jobs, + tt_jobs, + id_jobs
     ue_skip = ue_archived_files(files, uep) if ue_archived else set()   # PEANUTS
     if ue_skip and want is None:
         print(f'split: {len(ue_skip):,} Unreal paks and containers ({sum(os.path.getsize(p) for p in ue_skip) / 2**30:.1f} GB) are not read: their shaders are in the decoded shader code archives', flush=True)
-    files = [(p, r) for p, r in files if p not in ue_skip and not linkdata_jobs(p, r) and p not in vc2ks and p not in paks and p not in trp and p not in uep and p not in bdts and p not in arcs and p not in pkzs and p not in cpks and p not in d3s and p not in cras and p not in zips and p not in arhs and p not in fbs and p not in pdats and p not in mvgls and p not in tts and p not in t2s and p not in bls and p not in tgs]   # PEANUTS: and mvgls, and tts
+    files = [(p, r) for p, r in files if p not in ue_skip and not linkdata_jobs(p, r) and p not in vc2ks and p not in paks and p not in trp and p not in uep and p not in bdts and p not in arcs and p not in pkzs and p not in cpks and p not in d3s and p not in cras and p not in zips and p not in arhs and p not in fbs and p not in pdats and p not in mvgls and p not in tts and p not in t2s and p not in bls and p not in tgs and p not in idcls]   # PEANUTS: and mvgls, and tts, and idcls
     if want is not None: big, files = [j for j in big if j[1] in want], [f for f in files if f[1] in want]
     return big, files
 

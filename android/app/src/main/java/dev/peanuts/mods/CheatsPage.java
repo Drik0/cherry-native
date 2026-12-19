@@ -554,7 +554,7 @@ public final class CheatsPage {
         if (!any) {
             LinearLayout card = PUi.add(content, PUi.listCard(a), 12);
             PUi.Setting none = new PUi.Setting(a, "", dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_no_cheats_yet), Feel.row(v -> CheatImportUi.add(a, g.titleId)))
-                    .value(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_add_a_zip_a_text_file) + m.versionWords() + " (build " + shortBuild(m.build) + "). Peanuts never downloads any.");
+                    .value(dev.nxnative.android.Tx.s(dev.nxnative.android.R.string.ui_add_a_zip_a_text_file) + m.versionWords() + " (build " + shortBuild(m.build) + ").");
             rowLook(none.view, "folder");
             explainOnFocus(none.view, () -> BottomScreen.explain(a, null));
             card.addView(none.view);

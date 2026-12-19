@@ -268,9 +268,8 @@ namespace Ryujinx.Graphics.Shader.Instructions
         // c[0] + 0x210 + 0x10 r and storage slot s to c[0] + 0x310 + 0x10 s (NVN's compute tables), texture slot t to c[2] + 0x20 + 8 t, separate texture r to
         // c[2] + 0x168 + 8 r, separate sampler r to c[2] + 0x568 + 8 r and image slot i to c[2] + 0x120 + 8 i (NVN's handle tables). Other offsets stay.
         // Push block 1 (control +0xaa words; PRAGMATA's buffer entries and handles) lies between push block 0 and the uniform entries, mapped to c[24] + 0x100.
-        // NVN2 graphics stages read the buffer entries the game pushes for them from a bank of their own, c[25 + stage index] (QueryAmpereStageBank): mapped to their push block
-        // in c[24] (AStageBlock). A bank past the push constants' (24) that is not the stage's is refused here: the binding table ends there, and it failed later as an
-        // IndexOutOfRangeException (PRAGMATA: 18,198 shaders before the map)
+        // A bank past the push constants' (24) is another push block of the stage group, c[24 + b] (APushBlock): mapped to block b in c[24]. Left as it was, the binding table
+        // ended there, and it failed later as an IndexOutOfRangeException (PRAGMATA: 18,198 shaders before the map)
         private static (int Bank, int Offset) AMapC0(EmitterContext context, int bank, int offset)
         {
             if (bank > 24)
@@ -280,7 +279,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     throw AFail(context, $"stage buffer bank c[{bank}] read at 0x{offset:x}, past its push block");
                 }
 
-                return (24, AStageBlock(context, bank) * 0x100 + offset);
+                return (24, APushBlock(bank) * 0x100 + offset);
             }
 
             int[] layout = bank == 0 ? context.TranslatorContext.GpuAccessor.QueryAmpereComputeC0Layout() : null;
@@ -354,19 +353,13 @@ namespace Ryujinx.Graphics.Shader.Instructions
             return (bank, offset);
         }
 
-        // A constant bank past the push constants' (24) is an NVN2 graphics stage's buffer bank: stage i (vertex 0, hull or mesh 1, domain 2, geometry 3, pixel 4) reads c[25 + i]
-        // (QueryAmpereStageBank), which holds what the game pushes into the graphics push block 1 + i with nvnCommandBufferPushGraphicsConstants: {address, size} entries, 16 bytes
-        // each, or 8-byte handles, as compute reads its own from push block 1. PRAGMATA pushes the mesh stage's six entries into block 2 and the pixel stage's five into block 5 before
-        // its visibility and material passes. The bank maps to that block of c[24] (dmsh_abi.h DMSH_PUSH_BLOCKS; an indexed read, LDC Ra / ULDC URa, is moved by the block's base
-        // with it). Taken for the uniform slots the game binds, the mesh shader read three unbound slots and the material pass the wrong tables: every object drawn through the
-        // visibility buffer came out black. Another stage's bank is refused.
-        private static int AStageBlock(EmitterContext context, int bank)
+        // NVN2's push blocks are constant banks: block b of the stage group (nvnCommandBufferPushGraphicsConstants / PushComputeConstants, block b) is c[24 + b], for every stage
+        // of the group. The 5-bit bank field reaches c[31], block 7, the last of the group's eight (dmsh_abi.h DMSH_PUSH_BLOCKS). The game chooses the blocks: PRAGMATA pushes its
+        // mesh stage's entries into block 2 and its pixel stage's into block 5, Resident Evil 4 (RE Engine) has its stages read blocks other than 1 + their own index, Cyberpunk
+        // 2077 an 8-byte address into block 7. The bank maps to that block of c[24] (an indexed read, LDC Ra / ULDC URa, is moved by the block's base with it). Only the stage's
+        // own block, c[25 + stage index], was taken before (nxnative's rule since): Resident Evil 4 lost 65 % of its 42,313 shaders to "not this stage's buffer bank" (350)
+        private static int APushBlock(int bank)
         {
-            if (bank != context.TranslatorContext.GpuAccessor.QueryAmpereStageBank())
-            {
-                throw AFail(context, $"constant bank c[{bank}], which is not this stage's buffer bank");
-            }
-
             return bank - 24;
         }
 
@@ -532,8 +525,10 @@ namespace Ryujinx.Graphics.Shader.Instructions
             return result;
         }
 
-        // BRX Ra, imm: to the next instruction + Ra + imm; the decoder found the targets in the c1 jump table. Each target but the last is taken where the
-        // address matches; the last one unconditionally (Ra holds one of the table's values).
+        // BRX Ra, imm: to the next instruction + Ra + imm; the decoder found the targets in the c1 jump table. Ra holds one of the table's values, so the
+        // last target is taken unconditionally. As Maxwell's Brx (nxnative 3100a2a0d): when every target but the last comes after the BRX block and has it as its only
+        // predecessor, the targets are chained (each checks the address on entry and goes on to the next), which structures as nested if/else; otherwise
+        // the branches are emitted in descending order. Ascending sequential branches made a goto flag per target, carried around a loop that holds the BRX.
         public static void ABrx(EmitterContext context)
         {
             InstOp currOp = context.CurrOp;
@@ -547,13 +542,32 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
             long next = (long)currOp.Address + Decoder.AmpereInstSize + op.BranchOffset;
             Operand address = context.IAdd(Register(op.Ra, op.Opcode == AmpereOpcodes.Brxu ? RegisterType.Uniform : RegisterType.Gpr), Const((int)next));
-            Block[] targets = context.CurrBlock.Successors.Skip(startIndex).OrderBy(b => b.Address).ToArray();
+            Block[] targets = context.CurrBlock.Successors.Skip(startIndex).OrderBy(b => b.Address).DistinctBy(b => b.Address).ToArray();
+            Block fallThrough = startIndex != 0 ? context.CurrBlock.Successors[0] : null;
+            bool chain = true;
 
-            for (int i = 0; i < targets.Length; i++)
+            // A target the BRX's own predicate can fall through to would check an address the skipped BRX never computed
+            for (int i = 0; i < targets.Length - 1 && chain; i++)
+            {
+                chain = targets[i].Predecessors.Count == 1 && targets[i].Address > context.CurrBlock.Address && targets[i] != fallThrough;
+            }
+
+            if (chain)
+            {
+                for (int i = 0; i < targets.Length - 1; i++)
+                {
+                    context.SetBrxTarget(targets[i].Address, address, (int)targets[i].Address, targets[i + 1].Address);
+                }
+
+                context.Branch(context.GetLabel(targets[0].Address));
+                return;
+            }
+
+            for (int i = targets.Length - 1; i >= 0; i--)
             {
                 Operand label = context.GetLabel(targets[i].Address);
 
-                if (i == targets.Length - 1)
+                if (i == 0)
                 {
                     context.Branch(label);
                 }

@@ -217,14 +217,24 @@ final class Job {
         o.put("state", "paused").put("reason", "apk");
     }
 
+    boolean splitComplete() {
+        return Outputs.complete(new File(dir(), "split"), dev.peanuts.build.NspDirect.isDirect(dump()));
+    }
+
+    /** An unfinished job may have retained a split made before NUP and folder DLC were scanned. */
+    synchronized boolean staleSplit() {
+        File split = new File(dir(), "split");
+        return !"done".equals(state()) && Outputs.complete(split, true) && !splitComplete();
+    }
+
     /** Starts the chain's steps over with this APK's versions; the caller deletes their outputs */
     synchronized void resetChainSteps() throws JSONException {
         if (codeOnly()) {   // no shader step to start over: nothing of the job depends on the chain
             o.put("apk", apk());
             return;
         }
-        // the split is the dump's and stays valid, but a finished job deleted it: then it is made again too
-        int from = Outputs.complete(new File(dir(), "split")) ? FIRST_CHAIN_STEP : FIRST_CHAIN_STEP - 1;
+        // Direct NSP/XCI splits could already include DLC; older NUP and folder splits must be redone.
+        int from = splitComplete() ? FIRST_CHAIN_STEP : FIRST_CHAIN_STEP - 1;
         for (int i = from; i < STEPS.length; i++) o.getJSONObject("steps").put(STEPS[i], new JSONObject().put("state", "pending").put("done", 0).put("total", 0).put("stage", ""));
         o.remove("shader_cache");
         o.put("apk", apk());
@@ -784,6 +794,26 @@ final class Job {
     /** The shaders step's results (Outputs.results): in the app's own storage, one folder a game */
     synchronized File results(Context c) {
         return Outputs.results(dir(), resultRoot(c), titleId());
+    }
+
+    /**
+     * A new generation of the job (isolateRepair) goes on from the shaders an earlier job of the game translated and kept (a job finished without its set):
+     * each result file is stamped with what made it, so one of another chain is translated again (vk_android_build.py)
+     */
+    synchronized void carryResults(Context c) {
+        File to = results(c);
+        if (o.optString("repair_generation").isEmpty() || to.exists()) return;
+        java.util.List<File> roots = new java.util.ArrayList<>();
+        roots.add(c.getNoBackupFilesDir());
+        File[] older = c.getNoBackupFilesDir().listFiles((d, n) -> n.startsWith("repair-"));
+        if (older != null) java.util.Collections.addAll(roots, older);
+        for (File r : roots) {
+            File from = new File(r, "xlate/" + titleId());
+            String[] kept = from.list();
+            if (kept == null || kept.length == 0) continue;
+            File parent = to.getParentFile();
+            if ((parent.isDirectory() || parent.mkdirs()) && from.renameTo(to)) return;
+        }
     }
 
     /** Deletes the shaders step's results, wherever results() kept them */

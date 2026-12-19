@@ -1,5 +1,5 @@
 // What each slot of the pool tables holds (vka_tex.c "What each slot of the pool tables holds"): a slot is written only when the view it would get differs from the one it
-// holds, judged by the view handle and its image's serial (a view handle may be reused once its image is gone; a serial never is). Pure C, no Vulkan: the unit test
+// holds, judged by the view handle and its image's serial (a recreated backing can reuse both, so clear stale slots explicitly). Pure C, no Vulkan: the unit test
 // dm/host/tests/t_android_poolslot.c checks it
 #pragma once
 #include <stdint.h>
@@ -24,6 +24,15 @@ static inline int vkps_put(vkps *t, uint32_t id, const void *v, uint64_t serial,
     if (old) *old = s->v;
     if (s->v) t->changes++;
     s->v = v; s->serial = serial; t->writes++;
+    return 1;
+}
+// Explicit null update for a known populated slot. The caller must submit this write.
+static inline int vkps_clear(vkps *t, uint32_t id, const void **old) {
+    if (old) *old = NULL;
+    if (id >= t->n || !t->e[id].v) return 0;
+    if (old) *old = t->e[id].v;
+    t->e[id] = (vkps_ent){0};
+    t->writes++; t->changes++;
     return 1;
 }
 static inline void vkps_free(vkps *t) { free(t->e); memset(t, 0, sizeof *t); }

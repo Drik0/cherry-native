@@ -104,7 +104,7 @@ public final class DefaultSaves {
      * out, a folder renamed or moved). One sentence for a game's start (with NOT_STARTED), the launcher's card, Turn off and Pick another (with NOT_CHANGED)
      */
     public static String unreachable(Context c, String root) {
-        return SavesFolder.unreachable(root, android.os.Environment.isExternalStorageManager(), AppStorage.root(c));
+        return SavesFolder.unreachable(root, Compat.allFiles(), AppStorage.root(c));
     }
 
     /** Why this game's save cannot be used: it lives in the saves folder, and its folder there is gone. Null when it can (or does not live there) */
@@ -350,7 +350,7 @@ public final class DefaultSaves {
         Result r = new Result();
         // the old folder out of reach: nothing could be copied from it, and the app's older copies would play (or be copied into the new folder) in its place
         if (from != null) { String why = outOfReach(a, from); if (why != null) { r.stop = why + " " + NOT_CHANGED; return r; } }
-        if (to != null && !android.os.Environment.isExternalStorageManager() && !SaveStore.inside(new File(to), AppStorage.root(a))) {
+        if (to != null && !Compat.allFiles() && !SaveStore.inside(new File(to), AppStorage.root(a))) {
             r.stop = "The app needs All files access to copy the saves into " + to + " and play them from there. Allow it (Settings › Library › Allow file access), "
                     + "then pick the folder again. " + NOT_CHANGED;
             return r;

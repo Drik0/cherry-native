@@ -44,7 +44,11 @@ static inline int vka_auto_rules(const vka_auto_in *in, vka_auto_rule *o, int ma
     VKA_AUTO_ADD(t, "DM_VK_HALF_BCAST", 1, NULL);                                                            // vka_shader.c half_bcast_plan
     VKA_AUTO_ADD(t && in->game_oot, "DM_VK_MAPS_SUBBLOCK", 1, "Ocarina of Time");                          // vka_mem.c snap_read
     VKA_AUTO_ADD(q && in->prof_one_lane, "DM_VK_ONE_LANE", 1, "the profile's subgroup_one_lane");            // vka_shader.c one_lane_env
-    VKA_AUTO_ADD(q, "DM_VK_GS_FILL", 1, NULL);                                                               // vka_shader.c gs_fill
+    VKA_AUTO_ADD(q, "DM_VK_GS_FILL", 1, NULL);
+    VKA_AUTO_ADD(q, "DM_VK_HOSTMEM_ARENA", 1, NULL);   // vka_hostmem.c vka_hostmem_device_callbacks (350, BananaNative)
+    VKA_AUTO_ADD(q, "DM_VK_DS_CLEAR_PASS", 1, NULL);   // vka_exec.c vka_clear_outside (350, BananaNative #966)
+    VKA_AUTO_ADD(q, "DM_VK_CS_PAD_WAVE", 1, NULL);   // vka_shader.c cs_pad_wave (350, PR #967)
+    VKA_AUTO_ADD(q, "DM_VK_UBO_ROW_MASK", 1, NULL);   // vka_shader.c ubo_row_mask (350, PR #968)                                                               // vka_shader.c gs_fill
     VKA_AUTO_ADD(q && !in->memu && in->prof_prepass_cut, "DM_VK_MESH_PREPASS_SKIP", 1, "the profile's mesh_prepass_cut, mesh shaders on");   // vka_draw.c mesh_cut
     VKA_AUTO_ADD(q && in->prof_oq_split, "DM_VK_OQ_SPLIT_PASS", 1, "the profile's occlusion_split_pass");   // vka_exec.c oq_report
 #undef VKA_AUTO_ADD

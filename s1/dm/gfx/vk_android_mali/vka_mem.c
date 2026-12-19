@@ -581,7 +581,9 @@ static int place(uintptr_t lo, uintptr_t hi, VkDeviceSize *grow) {
     if (V.mali_staging) {
         if (!(s.buf = seg_buffer(n))) { VRED("pool memory %#lx+%#llx: Mali shadow buffer vkCreateBuffer failed", (unsigned long)lo, (unsigned long long)n); return 0; }
         VkMemoryRequirements mr; vk.vkGetBufferMemoryRequirements(V.dev, s.buf, &mr);
-        int want_cached = VKA_ENV("DM_VK_MALI_HOST_CACHED", V.mali_policy >= 2 ? 1 : 0) != 0;
+        // MB-6 G5-ZERO: default to HOST_COHERENT (0) on Mali staging (eliminates per-sync vkFlush/vkInvalidate overhead);
+        // explicit DM_VK_MALI_HOST_CACHED=1 still opts in to non-coherent HOST_CACHED shadow buffers.
+        int want_cached = VKA_ENV("DM_VK_MALI_HOST_CACHED", 0) != 0;
         uint32_t mt = UINT32_MAX, mt_cached = UINT32_MAX;
         for (uint32_t i = 0; i < V.memp.memoryTypeCount; i++) {
             if (!(mr.memoryTypeBits >> i & 1)) continue;
@@ -1462,10 +1464,16 @@ int vka_mali_bar_opt_on(void) {
 int vka_mali_tbdr_opt_on(void) {
     return V.mali_staging && VKA_ENV("DM_VK_MALI_TBDR_OPT", 1) != 0;
 }
+int vka_mali_sw_ub_opt_on(void) {
+    return V.mali_staging && VKA_ENV("DM_VK_MALI_SW_UB_OPT", 0) != 0;
+}
 
 static mali_sync_entry g_mali_sync_cache[MALI_SYNC_CACHE_SIZE];
+static uint32_t g_mali_sync_cache_used_ep;
 static mali_interval_t g_mali_ivs[MALI_SYNC_MAX_INTERVALS];
 static int g_mali_nivs;
+static int g_mali_vp_cnt;
+static int g_mali_unstamped_vp;
 static _Thread_local int g_m6e_up_src = M6E_SRC_TEX_UP;
 void vka_mali_up_src_set(int src) { g_m6e_up_src = (src >= 0 && src < M6E_SRC_N) ? src : M6E_SRC_TEX_UP; }
 int vka_mali_up_src_get(void) { return g_m6e_up_src; }
@@ -1897,7 +1905,7 @@ void vka_mali_sync_reset(void) {
     int keep_dirty = vka_mali_upload_opt_on();
     pthread_mutex_lock(&g_mali_cache_mu);
     if (keep_dirty) {
-        int out = 0;
+        int out = 0, vp_cnt = 0, uvp_cnt = 0;
         for (int i = 0; i < g_mali_nivs; i++) {
             mali_interval_t iv = g_mali_ivs[i];
             if (iv.stamp != 0) {
@@ -1906,14 +1914,19 @@ void vka_mali_sync_reset(void) {
                     : nvn_dirty_since_span(iv.span, (const void *)(uintptr_t)iv.lo, (size_t)(iv.hi - iv.lo), iv.stamp);
                 if (!dirty) {
                     g_mali_ivs[out++] = iv;
+                    if (iv.is_vpool) vp_cnt++;
                 } else {
                     atomic_fetch_add_explicit(&g_m5b_diag.upload_opt_dirty_misses, 1, memory_order_relaxed);
                 }
             }
         }
         g_mali_nivs = out;
+        g_mali_vp_cnt = vp_cnt;
+        g_mali_unstamped_vp = uvp_cnt;
     } else {
         g_mali_nivs = 0;
+        g_mali_vp_cnt = 0;
+        g_mali_unstamped_vp = 0;
     }
     atomic_fetch_add_explicit(&g_mali_iv_gen, 1, memory_order_relaxed);
     pthread_mutex_unlock(&g_mali_cache_mu);
@@ -1922,40 +1935,88 @@ void vka_mali_sync_reset(void) {
 static void mali_invalidate_range_one(uint64_t addr, uint64_t size) {
     uint64_t end = (size > UINT64_MAX - addr) ? UINT64_MAX : addr + size;
     uint32_t ep = atomic_load_explicit(&g_mali_sync_epoch, memory_order_relaxed);
+    int sw_ub_opt = vka_mali_sw_ub_opt_on();
+    int skip_dead = V.mali_staging && VKA_ENV("DM_VK_MALI_INVAL_SKIP_DEAD", 1) != 0 && VKA_ENV("DM_VK_MALI_INTERVAL_CACHE", 1) != 0;
+    int touched = 0;
     pthread_mutex_lock(&g_mali_cache_mu);
-    atomic_fetch_add_explicit(&g_mali_iv_gen, 1, memory_order_relaxed);
-    for (int i = 0; i < MALI_SYNC_CACHE_SIZE; i++) {
-        if (g_mali_sync_cache[i].epoch == ep &&
-            (g_mali_sync_cache[i].is_vpool || (g_mali_sync_cache[i].lo < end && addr < g_mali_sync_cache[i].hi))) {
-            g_mali_sync_cache[i].epoch = 0;
-        }
-    }
-    int out = 0;
-    for (int i = 0; i < g_mali_nivs; i++) {
-        mali_interval_t iv = g_mali_ivs[i];
-        if (iv.is_vpool && (!vka_mali_upload_opt_on() || !iv.stamp)) continue;
-        if (iv.hi <= addr || iv.lo >= end) {
-            g_mali_ivs[out++] = iv;
-            continue;
-        }
-        if (iv.lo < addr && iv.hi > end) {
-            g_mali_ivs[out++] = (mali_interval_t){iv.lo, addr, iv.stamp, iv.vgen, iv.span, 0};
-            if (out <= i) {
-                g_mali_ivs[out++] = (mali_interval_t){end, iv.hi, iv.stamp, iv.vgen, iv.span, 0};
-            } else if (g_mali_nivs < MALI_SYNC_MAX_INTERVALS) {
-                if (i + 1 < g_mali_nivs)
-                    memmove(&g_mali_ivs[i + 2], &g_mali_ivs[i + 1], (size_t)(g_mali_nivs - (i + 1)) * sizeof(mali_interval_t));
-                g_mali_nivs++;
-                g_mali_ivs[out++] = (mali_interval_t){end, iv.hi, iv.stamp, iv.vgen, iv.span, 0};
-                i++;
+    if (!sw_ub_opt) atomic_fetch_add_explicit(&g_mali_iv_gen, 1, memory_order_relaxed);
+    if (!skip_dead || g_mali_sync_cache_used_ep == ep) {
+        for (int i = 0; i < MALI_SYNC_CACHE_SIZE; i++) {
+            if (g_mali_sync_cache[i].epoch == ep &&
+                (g_mali_sync_cache[i].is_vpool || (g_mali_sync_cache[i].lo < end && addr < g_mali_sync_cache[i].hi))) {
+                g_mali_sync_cache[i].epoch = 0;
+                touched = 1;
             }
-        } else if (iv.lo < addr) {
-            g_mali_ivs[out++] = (mali_interval_t){iv.lo, addr, iv.stamp, iv.vgen, iv.span, 0};
-        } else if (iv.hi > end) {
-            g_mali_ivs[out++] = (mali_interval_t){end, iv.hi, iv.stamp, iv.vgen, iv.span, 0};
         }
     }
-    g_mali_nivs = out;
+    int upload_opt = vka_mali_upload_opt_on();
+    int use_bsearch = V.mali_staging && VKA_ENV("DM_VK_MALI_INVAL_BSEARCH", 1) != 0 &&
+                      g_mali_unstamped_vp == 0 && (upload_opt || g_mali_vp_cnt == 0);
+    if (use_bsearch) {
+        int l = 0, hi_b = g_mali_nivs;
+        while (l < hi_b) {
+            int m = l + (hi_b - l) / 2;
+            if (g_mali_ivs[m].hi <= addr) l = m + 1;
+            else hi_b = m;
+        }
+        int r = l;
+        while (r < g_mali_nivs && g_mali_ivs[r].lo < end) r++;
+        if (l < r) {
+            touched = 1;
+            for (int k = l; k < r; k++) {
+                if (g_mali_ivs[k].is_vpool) g_mali_vp_cnt--;
+            }
+            mali_interval_t rep[2];
+            int nrep = 0;
+            if (g_mali_ivs[l].lo < addr) {
+                mali_interval_t ivl = g_mali_ivs[l];
+                rep[nrep++] = (mali_interval_t){ivl.lo, addr, ivl.stamp, ivl.vgen, ivl.span, 0};
+            }
+            if (g_mali_ivs[r - 1].hi > end) {
+                if (!(r - l == 1 && nrep == 1 && g_mali_nivs >= MALI_SYNC_MAX_INTERVALS)) {
+                    mali_interval_t ivr = g_mali_ivs[r - 1];
+                    rep[nrep++] = (mali_interval_t){end, ivr.hi, ivr.stamp, ivr.vgen, ivr.span, 0};
+                }
+            }
+            int delta = nrep - (r - l);
+            if (delta != 0 && r < g_mali_nivs)
+                memmove(&g_mali_ivs[l + nrep], &g_mali_ivs[r], (size_t)(g_mali_nivs - r) * sizeof(mali_interval_t));
+            for (int k = 0; k < nrep; k++) g_mali_ivs[l + k] = rep[k];
+            g_mali_nivs += delta;
+        }
+    } else {
+        int out = 0, vp_cnt = 0;
+        for (int i = 0; i < g_mali_nivs; i++) {
+            mali_interval_t iv = g_mali_ivs[i];
+            if (iv.is_vpool && (!upload_opt || !iv.stamp)) continue;
+            if (iv.hi <= addr || iv.lo >= end) {
+                g_mali_ivs[out++] = iv;
+                if (iv.is_vpool) vp_cnt++;
+                continue;
+            }
+            touched = 1;
+            if (iv.lo < addr && iv.hi > end) {
+                g_mali_ivs[out++] = (mali_interval_t){iv.lo, addr, iv.stamp, iv.vgen, iv.span, 0};
+                if (out <= i) {
+                    g_mali_ivs[out++] = (mali_interval_t){end, iv.hi, iv.stamp, iv.vgen, iv.span, 0};
+                } else if (g_mali_nivs < MALI_SYNC_MAX_INTERVALS) {
+                    if (i + 1 < g_mali_nivs)
+                        memmove(&g_mali_ivs[i + 2], &g_mali_ivs[i + 1], (size_t)(g_mali_nivs - (i + 1)) * sizeof(mali_interval_t));
+                    g_mali_nivs++;
+                    g_mali_ivs[out++] = (mali_interval_t){end, iv.hi, iv.stamp, iv.vgen, iv.span, 0};
+                    i++;
+                }
+            } else if (iv.lo < addr) {
+                g_mali_ivs[out++] = (mali_interval_t){iv.lo, addr, iv.stamp, iv.vgen, iv.span, 0};
+            } else if (iv.hi > end) {
+                g_mali_ivs[out++] = (mali_interval_t){end, iv.hi, iv.stamp, iv.vgen, iv.span, 0};
+            }
+        }
+        g_mali_nivs = out;
+        g_mali_vp_cnt = vp_cnt;
+        g_mali_unstamped_vp = 0;
+    }
+    if (sw_ub_opt && touched) atomic_fetch_add_explicit(&g_mali_iv_gen, 1, memory_order_relaxed);
     pthread_mutex_unlock(&g_mali_cache_mu);
     atomic_fetch_add_explicit(&g_m5b_diag.sync_cache_range_invals, 1, memory_order_relaxed);
 }
@@ -2138,13 +2199,26 @@ static void mali_iv_insert_locked(uint64_t lo, uint64_t hi, uint64_t stamp, uint
     if (g_mali_nivs + delta > MALI_SYNC_MAX_INTERVALS) {
         atomic_fetch_add_explicit(&g_m5b_diag.sync_cache_collisions, 1, memory_order_relaxed);
         g_mali_nivs = 0;
+        g_mali_vp_cnt = 0;
+        g_mali_unstamped_vp = 0;
         first = 0;
         last = 0;
         delta = 1;
+    } else {
+        for (int k = first; k < last; k++) {
+            if (g_mali_ivs[k].is_vpool) {
+                g_mali_vp_cnt--;
+                if (!g_mali_ivs[k].stamp) g_mali_unstamped_vp--;
+            }
+        }
     }
     if (delta != 0 && last < g_mali_nivs)
         memmove(&g_mali_ivs[first + 1], &g_mali_ivs[last], (size_t)(g_mali_nivs - last) * sizeof(mali_interval_t));
     g_mali_ivs[first] = (mali_interval_t){mlo, mhi, mstamp, mvgen, mspan, is_vpool};
+    if (is_vpool) {
+        g_mali_vp_cnt++;
+        if (!mstamp) g_mali_unstamped_vp++;
+    }
     g_mali_nivs += delta;
 }
 
@@ -2269,6 +2343,7 @@ void vka_mali_sync_ro(uint64_t addr, uint64_t size) {
     g_mali_sync_cache[victim].hi = addr + size;
     g_mali_sync_cache[victim].epoch = ep;
     g_mali_sync_cache[victim].is_vpool = is_vp;
+    g_mali_sync_cache_used_ep = ep;
     pthread_mutex_unlock(&g_mali_cache_mu);
 }
 

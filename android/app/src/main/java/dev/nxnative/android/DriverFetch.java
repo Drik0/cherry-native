@@ -59,10 +59,7 @@ final class DriverFetch {
 
     private static String[][] withPanvk(String[][] base) {
         if (!"mali".equals(BuildConfig.NX_FLAVOR)) return base;
-        String[][] all = new String[PANVK.length + base.length][];
-        System.arraycopy(PANVK, 0, all, 0, PANVK.length);
-        System.arraycopy(base, 0, all, PANVK.length, base.length);
-        return all;
+        return PANVK;   // 350: the Mali APK lists the PanVK repositories only (Turnip and Qualcomm drivers are for Adreno GPUs)
     }
 
     private static final long MAX_ZIP = 512L << 20;

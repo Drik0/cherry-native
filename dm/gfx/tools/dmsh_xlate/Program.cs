@@ -221,12 +221,15 @@ static class SwshXlate
         int prim = Array.IndexOf(layout, -1, 3), pad = Array.IndexOf(layout, -2, 3);
         int planeEnd = prim >= 0 ? prim : pad >= 0 ? pad : layout.Length, primEnd = pad >= 0 ? pad : layout.Length;
         var vertex = layout[3..planeEnd].Where(c => c >= 4 && c < 132).Select(c => (c - 4) >> 2).Concat(pad >= 0 ? layout[(pad + 1)..] : Array.Empty<int>()).Distinct().OrderBy(g => g);
-        var primitive = prim >= 0 ? layout[(prim + 1)..primEnd].Where(c => c >= 4).Select(c => (c - 4) >> 2).Distinct().OrderBy(g => g) : Enumerable.Empty<int>();
-        return new JsonObject
+        var primitive = prim >= 0 ? layout[(prim + 1)..primEnd].Where(c => c >= 4 && c < 132).Select(c => (c - 4) >> 2).Distinct().OrderBy(g => g) : Enumerable.Empty<int>();
+        bool primitiveId = prim >= 0 && Array.IndexOf(layout, 133, prim + 1, primEnd - prim - 1) >= 0;
+        var res = new JsonObject
         {
             ["max_vertices"] = layout[0], ["max_primitives"] = layout[1],
             ["vertex_locations"] = new JsonArray(vertex.Select(g => (JsonNode)g).ToArray()), ["primitive_locations"] = new JsonArray(primitive.Select(g => (JsonNode)g).ToArray()),
         };
+        if (primitiveId) res["primitive_id"] = true;   // it writes gl_PrimitiveID (value code 133)
+        return res;
     }
 
     static int Main(string[] args)

@@ -20,6 +20,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
             x(AmpereOpcodes.Ipa, InstName.Ipa, AIpa, N);
             x(AmpereOpcodes.IpaIdx, InstName.Ipa, AIpa, N);
             x(0x3ad, InstName.Ipa, ALdTram, N);
+            x(0x920, InstName.Al2p, AAl2p, N);
             x(AmpereOpcodes.Ald, InstName.Ald, AAld, N);
             x(AmpereOpcodes.Ast, InstName.Ast, AAst, N, writesRd: false);
 
@@ -62,8 +63,10 @@ namespace Ryujinx.Graphics.Shader.Instructions
             x(0x370, InstName.Txq, ATxq, InstProps.Tex);
             x(0xf6f, InstName.Txq, ATxq, InstProps.Tex);
             x(0xb97, InstName.Suld, ASurface, N);
+            x(0xf97, InstName.Suld, ASurface, N);
             x(0xb99, InstName.Suld, ASurface, N);
             x(0xb9b, InstName.Sust, ASurface, N, writesRd: false);
+            x(0xf9b, InstName.Sust, ASurface, N, writesRd: false);
             x(0xb9d, InstName.Sust, ASurface, N, writesRd: false);
             x(0x593, InstName.Suatom, ASuatom, N);
             x(0x595, InstName.Suatom, ASuatomCas, N);
@@ -288,6 +291,17 @@ namespace Ryujinx.Graphics.Shader.Instructions
             if (x.Rd + 1 < RegisterConsts.RegisterZeroIndex)
             {
                 context.Copy(Register(x.Rd + 1, RegisterType.Gpr), Const(0));
+            }
+        }
+
+        // AL2P builds the byte address consumed by a physical ALD or AST (bit 77).
+        public static void AAl2p(EmitterContext context)
+        {
+            AmpereOp op = new(context.CurrOp);
+            if (op.Rd != RegisterConsts.RegisterZeroIndex)
+            {
+                Operand offset = Const(op.Bits(40, 50));
+                ASet(context, op, context.IAdd(AGpr(op.Ra), offset));
             }
         }
 
@@ -663,38 +677,40 @@ namespace Ryujinx.Graphics.Shader.Instructions
         }
 
         // SULD Rd, [Ra] (0xb97 formatted with a channel mask at 72..76, 0xb99 binary with a size at 73..76) and SUST [Ra], Rb (0xb9b, 0xb9d): the handle as
-        // a texture's (40..59), the dimension at 61..64 (1D, 1D buffer, 1D array, 2D, 2D array, 3D: Maxwell's SuDim). 0x998..0x99e: the same with the handle in Rc
+        // a texture's (40..59), the dimension at 61..64 (1D, 1D buffer, 1D array, 2D, 2D array, 3D: Maxwell's SuDim). 0x998..0x99e: the same with the handle in Rc.
+        // 0xf97 / 0xf9b: the formatted load / store with its handle in the uniform register at 40..46 (The Witcher 3's SULD.P.2D.IGN R4, [R2], UR4; after nxnative)
         public static void ASurface(EmitterContext context)
         {
             AmpereOp x = new(context.CurrOp);
-            (int handle, int cbufSlot, bool bindless) = ASurfaceHandle(context, x);
-            bool formatted = x.Opcode is 0xb97 or 0xb9b or 0x998 or 0x99c;
+            bool uniformHandle = x.Opcode is 0xf97 or 0xf9b;
+            (int handle, int cbufSlot, bool bindless) = uniformHandle ? (0, TextureOperation.DefaultCbufSlot, true) : ASurfaceHandle(context, x);
+            int handleRegister = uniformHandle ? x.Bits(40, 46) : x.Rc;
+            RegisterType handleType = uniformHandle ? RegisterType.Uniform : RegisterType.Gpr;
+            bool formatted = uniformHandle || x.Opcode is 0xb97 or 0xb9b or 0x998 or 0x99c;
             SuDim dim = (SuDim)x.Bits(61, 64);
             SuSize size = formatted ? 0 : (SuSize)x.Bits(73, 76);
             SuRgba mask = formatted ? (SuRgba)x.Bits(72, 76) : 0;
 
-            if (x.Opcode is 0xb97 or 0xb99 or 0x998 or 0x99a)
+            if (x.Opcode is 0xb97 or 0xb99 or 0x998 or 0x99a or 0xf97)
             {
-                EmitSuld(context, CacheOpLd.Ca, dim, size, handle, mask, x.Ra, x.Rd, x.Rc, formatted, false, bindless, cbufSlot);
+                EmitSuld(context, CacheOpLd.Ca, dim, size, handle, mask, x.Ra, x.Rd, handleRegister, formatted, false, bindless, cbufSlot, handleType);
             }
             else
             {
-                EmitSust(context, CacheOpSt.Wb, dim, size, handle, mask, x.Ra, x.Rb, x.Rc, formatted, false, bindless, cbufSlot);
+                EmitSust(context, CacheOpSt.Wb, dim, size, handle, mask, x.Ra, x.Rb, handleRegister, formatted, false, bindless, cbufSlot, handleType);
             }
         }
 
-        // SURED [Ra], Rb (0x59f): an image reduction through a handle, laid out as SUATOM with no result: the coordinates from Ra, the value in Rb, the handle at 40..59, the dimension
-        // at 61..64, the size at 73..76 and the operation at 87..91 (Eglantine's lowering to Maxwell names the fields). Mario Kart World's compute shader adds 1 at (R4, R5) of a 2D
-        // image; its word 2 is SUATOM's in Donkey Kong Bananza's encoding less the predicate result. Yoshi and the Mysterious Book's compute shaders take other operations in SUATOM's field (MAX, OR, MIN on
-        // 32 bits); a size other than 32 bits (its Nanite shaders' MAX.U64) or another form is refused
+        // SURED carries memory order at 77..80 and eviction priority at 84..86.
+        // Accept those variants like SUATOM. Reject byte addressing, predicate
+        // destinations, reserved bits and unsupported sizes before lowering.
         public static void ASured(EmitterContext context)
         {
             AmpereOp x = new(context.CurrOp);
             int size = x.Bits(73, 76);   // 0 U32, 2 U64 (SuatomSize)
 
-            int handleReg = x.Opcode == 0x3a0 ? 0xff : 0;   // 64..72: the register form's handle
-
-            if ((x.Bits(64, 96) & ~(0xf << 23) & ~(0x7 << 9) & ~handleReg) != 0x0010e000 || x.Bits(59, 61) != 0 || (size != 0 && size != (int)SuatomSize.U64))
+            if (x.Bits(59, 61) != 0 || (x.Opcode != 0x3a0 && x.Bits(64, 72) != 0) || x.Bit(72) || x.Bit(76) ||
+                x.Bits(81, 84) != 0 || x.Bits(90, 96) != 0 || (size != 0 && size != (int)SuatomSize.U64))
             {
                 throw AFail(context, $"SURED form {x.Bits(64, 96):x8}");
             }
@@ -705,11 +721,11 @@ namespace Ryujinx.Graphics.Shader.Instructions
             // 64-bit texture atomics (it refuses every other 64-bit form). The value is the pair Rb (low word), Rb + 1. After uncraftablexd's PRAGMATA bring-up (PR #1801)
             if (size == (int)SuatomSize.U64)
             {
-                EmitSuatom(context, (SuDim)x.Bits(61, 64), 0, (SuatomOp)x.Bits(87, 91), SuatomSize.U64, handle, x.Ra, x.Rb, x.Rc, RegisterConsts.RegisterZeroIndex, false, isBindless: bindless, compareAndSwap: false, cbufSlot: cbufSlot);
+                EmitSuatom(context, (SuDim)x.Bits(61, 64), 0, (SuatomOp)x.Bits(87, 90), SuatomSize.U64, handle, x.Ra, x.Rb, x.Rc, RegisterConsts.RegisterZeroIndex, false, isBindless: bindless, compareAndSwap: false, cbufSlot: cbufSlot);
                 return;
             }
 
-            EmitSured(context, (SuDim)x.Bits(61, 64), 0, (RedOp)x.Bits(87, 91), SuatomSize.U32, handle, x.Ra, x.Rb, x.Rc, false, isBindless: bindless, cbufSlot: cbufSlot);
+            EmitSured(context, (SuDim)x.Bits(61, 64), 0, (RedOp)x.Bits(87, 90), SuatomSize.U32, handle, x.Ra, x.Rb, x.Rc, false, isBindless: bindless, cbufSlot: cbufSlot);
         }
 
         // SUATOM Rd, [Ra], Rb (0x593): an atomic on an image through a handle, laid out as SUST's (handle 40..59, dimension 61..64) and as ATOMG's (operation

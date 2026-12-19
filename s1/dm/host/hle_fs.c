@@ -65,6 +65,7 @@ typedef struct {
     int scratch;                     // owns an empty host directory for a RAM-disk mount
     int txn_root;                    // canonical mount entry for this backing transaction, or -1
     int save;                        // mounted as save data (a transaction, or its read-only fallback): Unmount frees its name (h_fs_Unmount)
+    int held;                        // a save the game has mounted and not unmounted since: another mount of its name fails (mount_rom_ex)
     _Atomic int poison;              // failure state belongs to this backing, not to the process
     _Atomic uint64_t first_write_ns;
 } mount_t;
@@ -363,9 +364,14 @@ static Result mount_rom_ex(const char *name, const char *dir, int ro, int txn, i
                 pthread_mutex_unlock(&g_lock); return RES_MOUNT_NAME_EXISTS;
             }
             // PEANUTS end
-            // A save mounted under a name that already holds another user's save, with no Unmount between: on Horizon the mount fails (the name exists); here the name keeps
-            // the save it has, which the game then reads as the other user's
+            // A save whose name the game holds (mounted, no Unmount since): on Horizon a second mount of the name fails with 0x7802 until the Unmount. DOOM Eternal's save jobs
+            // rely on it: each mounts "savedir", retries every 100 ms while the mount fails, and serializes into one buffer they share; answered with success, an autosave
+            // and a profile save ran at once and one file was written with the other's bytes
+            if (txn && g_mnt[i].held) { pthread_mutex_unlock(&g_lock); return RES_MOUNT_NAME_EXISTS; }
+            // A save mounted under a name that keeps another user's save (one user: Unmount leaves the entry): the name keeps the save it has, which the game then reads
+            // as the other user's
             if (txn && g_mnt[i].save && g_mnt[i].commit[0] && strcmp(g_mnt[i].commit, dir)) LOG("[RED] fs mount %s: the name still holds the save %s, not %s (no Unmount before it)", name, g_mnt[i].commit, dir);
+            if (txn) g_mnt[i].held = 1;
             pthread_mutex_unlock(&g_lock); return RES_OK;
         }
     // PEANUTS begin: take an entry an Unmount freed, unless a mounted entry still shares its transaction (txn_root) or save fds are still open on it:
@@ -384,7 +390,7 @@ static Result mount_rom_ex(const char *name, const char *dir, int ro, int txn, i
     if (s == g_nmnt && g_nmnt >= MAX_MOUNT) die("mount table full");
     strlcpy(g_mnt[s].name, name, sizeof g_mnt[0].name);
     g_mnt[s].ro = ro; g_mnt[s].overlay[0] = 0; g_mnt[s].commit[0] = 0;
-    g_mnt[s].txn_root = -1; g_mnt[s].save = txn; g_mnt[s].scratch = scratch;
+    g_mnt[s].txn_root = -1; g_mnt[s].save = txn; g_mnt[s].scratch = scratch; g_mnt[s].held = txn;
     g_mnt[s].img_slot = -1; g_mnt[s].mount_refs = txn ? 0 : 1;   // PEANUTS: non-save mount refcount and detached image slot
     atomic_store(&g_mnt[s].poison, 0);
     atomic_store(&g_mnt[s].first_write_ns, 0);
@@ -963,6 +969,17 @@ HLE_FORCE("_ZN2nn2fs18GetSaveDataSizeMaxEPlS1_", "fsp-srv; largest save data siz
 // application's control data (NACP CacheStorageIndexMax +0x3188, CacheStorageDataAndJournalSizeMax +0x3180). The host reads them from the control data the .nup carries (the
 // package's meta record 2, nup_image.h nup_meta_record); without it (a folder dump, an NSP read in place) 0 and 0, a game that declared no cache storage. Without the take-over
 // the SDK's own reached a service object the host never made (Professor Layton and the New World of Steam: a null read at sdk+0x3bd07c, called at main+0x20e99c)
+// The languages the game's control data lists (NACP SupportedLanguageFlag +0x302c, bits in the order of its title entries) as "en-US fr ...", from the .nup as below. Empty,
+// no limit: no .nup, no flag, or a bit past the sixteen known languages
+void dm_nacp_languages(char *list, size_t n) {
+    static const char *const code[16] = {"en-US", "en-GB", "ja", "fr", "de", "es-419", "es", "it", "nl", "fr-CA", "pt", "ru", "ko", "zh-Hant", "zh-Hans", "pt-BR"};
+    const char *r = getenv("DM_ROMFS"); uint32_t flag = 0; list[0] = 0;
+    uint8_t *nacp = r && nup_is_spec(r) ? malloc(0x4000) : NULL; if (!nacp) return;
+    if (nup_meta_record(r, 2, nacp, 0x4000) >= 0x3030) memcpy(&flag, nacp + 0x302c, 4);
+    free(nacp);
+    if (!flag || flag >> 16) return;
+    size_t at = 0; for (int i = 0; i < 16; i++) if (flag >> i & 1) { int k = snprintf(list + at, n - at, "%s%s", at ? " " : "", code[i]); if (k < 0 || at + (size_t)k >= n) { list[0] = 0; return; } at += (size_t)k; }
+}
 HLE_FORCE("_ZN2nn2fs18GetCacheStorageMaxEPiPl", "fsp-srv; cache storage limits from the game's control data (NACP)", Result, h_fs_CacheMax, int *index_max, int64_t *size_max) {
     static uint8_t nacp[0x4000]; static int64_t n = -2; static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
     pthread_mutex_lock(&mu);
@@ -1007,12 +1024,22 @@ HLE_FORCE("_ZN2nn2fs14EnsureSaveDataERKNS_7account3UidE", "fsp-srv; the user's s
 }
 // Another application's save data (Tears of the Kingdom asks by application ID and would mount it read-only): the host keeps only this game's own saves, one per user
 HLE_FORCE("_ZN2nn2fs18IsSaveDataExistingENS_13ApplicationIdERKNS_7account3UidE", "fsp-srv; only this game's own save data exists, a user's once made", int, h_fs_SaveExisting, uint64_t app, const void *uid) {
+    if (!app) app = DM_GAME_PROGRAM_ID;
     int r = app == DM_GAME_PROGRAM_ID && user_save_exists(uid);
     LOG("fs asks whether save data exists: program %016llx → %s", (unsigned long long)app, app != DM_GAME_PROGRAM_ID ? "another program, no" : r ? "this game, yes" : "this game, not for this user yet");
     return r;
 }
-HLE_FORCE("_ZN2nn2fs21MountSaveDataReadOnlyEPKcNS_13ApplicationIdERKNS_7account3UidE", "fsp-srv; another program's save data: none", Result, h_fs_MountSaveRO, const char *name, uint64_t app, const void *uid) {
-    (void)uid; LOG("[RED] fs read-only mount of another program's save data %s: program %016llx, the host has none", name, (unsigned long long)app); return 0x7d402u;   // fs ResultTargetNotFound
+HLE_FORCE("_ZN2nn2fs21MountSaveDataReadOnlyEPKcNS_13ApplicationIdERKNS_7account3UidE", "fsp-srv; mount this program's committed save read-only; another program's: none", Result, h_fs_MountSaveRO, const char *name, uint64_t app, const void *uid) {
+    if (!app) app = DM_GAME_PROGRAM_ID;
+    dm_thread_service_request();
+    if (app != DM_GAME_PROGRAM_ID) {
+        LOG("[RED] fs read-only mount of another program's save data %s: program %016llx, the host has none", name, (unsigned long long)app);
+        return RES_TARGET_NOT_FOUND;
+    }
+    char dd[1024]; struct stat st;
+    user_save_dir(uid, dd, sizeof dd);
+    if (stat(dd, &st) || !S_ISDIR(st.st_mode)) return RES_TARGET_NOT_FOUND;
+    return mount_ex(name, dd, 1, 0, 1);
 }
 HLE_FORCE("_ZN2nn2fs13MountSaveDataEPKcRKNS_7account3UidE", "fsp-srv; save data → the user's host directory (DM_SAVE for the first user)", Result, h_fs_MountSave, const char *name, const void *uid) { dm_thread_service_request();
     dm_thread_save_request();   // PEANUTS: #299
@@ -1200,7 +1227,8 @@ HLE_FORCE("_ZN2nn2fs6CommitEPKcRKNS0_12CommitOptionE", "fsp-srv; same as Commit 
 // SDK 11's old name: CommitSaveData(mount name) is the later Commit (Metroid Dread)
 HLE_FORCE("_ZN2nn2fs14CommitSaveDataEPKc", "fsp-srv; same as Commit (SDK 11's old name)", Result, h_fs_CommitSaveData, const char *name) { return h_fs_Commit(name); }
 // PEANUTS begin: Unmount frees a non-save mount when its mount_refs reaches 0 (detaching any image to g_imgs[] so the mount slot is immediately reusable while open handles stay valid);
-// with more than one user (dm_account_users >= 2), Unmount also frees a save's name (dropping uncommitted writes), while with one user save Unmount stays a no-op
+// with more than one user (dm_account_users >= 2), Unmount also frees a save's name (dropping uncommitted writes), while with one user it keeps the save's entry and
+// only lets its name be mounted again
 HLE_FORCE("_ZN2nn2fs7UnmountEPKc", "fsp-srv; frees a non-save mount (closing its image once open files close); with more than one user, frees a save's name (dropping uncommitted writes)", void, h_fs_Unmount, const char *name) {
     if (!name || !*name) return;
     if (is_save_mount_n(name, strlen(name))) dm_thread_save_request();   // PEANUTS: save mount only (#299)
@@ -1211,6 +1239,7 @@ HLE_FORCE("_ZN2nn2fs7UnmountEPKc", "fsp-srv; frees a non-save mount (closing its
     for (int i = 0; i < g_nmnt; i++) {
         if (strcmp(g_mnt[i].name, name)) continue;
         if (g_mnt[i].save) {
+            g_mnt[i].held = 0;   // the name can be mounted again
             if (!multi) continue;
             LOG("fs unmount %s (save %s)", name, g_mnt[i].commit[0] ? g_mnt[i].commit : g_mnt[i].dir);
             g_mnt[i].name[0] = 0;
@@ -1304,12 +1333,7 @@ static int64_t img_serve(romfs_img *img, int64_t k, const char *path) {
         int got_header = 0;
         if (img->aux && (ent->flags & IMG_ENT_ZSTD)) {
             char why[200] = "";
-            const uint8_t *zbytes = nup_z_get(img, ent->a, why, sizeof why);
-            if (zbytes) {
-                memcpy(h, zbytes, 4);
-                nup_z_put(img, ent->a);
-                got_header = 1;
-            }
+            got_header = nup_z_read(img, ent->a, 0, h, 4, why, sizeof why);
         } else if (ent->flags & IMG_ENT_NSP) {   // PEANUTS: a file of a dump image has no bytes at the image's descriptor (peanuts_nsp.h)
             got_header = pn_nsp_read(img, ent, 0, h, 4);
         } else {
@@ -1346,9 +1370,9 @@ HLE_FORCE("_ZN2nn2fs8OpenFileEPNS0_10FileHandleEPKci", "fsp-srv → open(2)", Re
             LOG("[RED] fs %s is marked damaged in its image (it failed a hash check when the image was made); its bytes may be wrong", path);
         if ((k = img_serve(m, k, path)) < 0) { img_put_ref(si); return RES_PATH_NOT_FOUND; }
         ent = &m->e[k];
-        if (ent->flags & IMG_ENT_ZSTD) {   // a compressed file of a NUP package: decompressed now, held until CloseFile
+        if (ent->flags & IMG_ENT_ZSTD) {   // a compressed file of a NUP package: decompressed now and held until CloseFile, or read by blocks (nup_z_open)
             char why[200] = "";
-            if (!nup_z_get(m, ent->a, why, sizeof why)) { LOG("[RED] fs %s: cannot decompress it from %s: %s", path, ((nup_aux *)m->aux)->what, why); img_put_ref(si); return RES_FAIL; }
+            if (!nup_z_open(m, ent->a, why, sizeof why)) { LOG("[RED] fs %s: cannot decompress it from %s: %s", path, ((nup_aux *)m->aux)->what, why); img_put_ref(si); return RES_FAIL; }
         }
         *out = FH_OUT(IMG_HANDLE(si, gen, k));
         fslog_img_open(si, k, path);   // DM_FSLOG names image files (fslog_img_open above)
@@ -1388,11 +1412,8 @@ HLE_FORCE("_ZN2nn2fs8ReadFileEPmNS0_10FileHandleElPvm", "fsp-srv → pread(2)", 
         sz = off < 0 || (uint64_t)off >= x->b ? 0 : (size_t)(x->b - off) < sz ? (size_t)(x->b - off) : sz;
         if (x->flags & IMG_ENT_ZSTD) {   // a compressed NUP file: its decompressed bytes, held by the open (one more reference for this read, in case the game reads a closed handle)
             char why[200] = ""; uint64_t f0 = now_ns();
-            const uint8_t *src = nup_z_get(m, x->a, why, sizeof why);
-            if (!src) { LOG("[RED] fs ReadFile: cannot decompress a file of %s: %s", ((nup_aux *)m->aux)->what, why); return RES_FAIL; }
             dm_guest_write_prepare(buf, sz);
-            memcpy(buf, src + off, sz);
-            nup_z_put(m, x->a);
+            if (sz && !nup_z_read(m, x->a, (uint64_t)off, buf, sz, why, sizeof why)) { LOG("[RED] fs ReadFile: cannot decompress a file of %s: %s", ((nup_aux *)m->aux)->what, why); return RES_FAIL; }
             *out = sz; fs_stat_note(1, f0, sz);
             return RES_OK;
         }
@@ -1509,7 +1530,7 @@ HLE_FORCE("_ZN2nn2fs9CloseFileENS0_10FileHandleE", "fsp-srv → close(2)", void,
         if (img_get_handle_ref(h, &si, &k)) {
             romfs_img *m = g_imgs[si].img;
             const img_ent *x = &m->e[k];
-            if (x->flags & IMG_ENT_ZSTD) nup_z_put(m, x->a);
+            if (x->flags & IMG_ENT_ZSTD) nup_z_close(m, x->a);
             img_put_ref(si);   // temporary ref from img_get_handle_ref
             img_put_ref(si);   // open-file ref from OpenFile
         }

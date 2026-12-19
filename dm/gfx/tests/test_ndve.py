@@ -49,6 +49,25 @@ class NdveTests(unittest.TestCase):
             self.assertIsNone(split.check('x', st, c, code))
         self.assertEqual(len({split.skey(c, code) for _, _, c, code in found}), 3)
 
+    def test_rouleau_table_and_raw_programs(self):
+        table = bytearray(0x40)
+        table[:4] = b'NDSR'
+        struct.pack_into('<4I', table, 0x10, 0x40, 0xe06, 0x120, 0x1007)
+        table += ctl(0x11, 0, 0x100) + bytes([0x19, 0x79, 3]) + bytes(0xfd)
+        def movie(length):
+            return struct.pack('<4sHHI', b'ROUL', 1, 0, length) + table + pack()[0x400:]
+        d = movie(len(table))
+        self.assertTrue(split.may_hold_shaders(d))
+        found = []
+        split.scan_blob(d, 'Movie/x.dat', found)
+        self.assertEqual(len({split.skey(c, code) for _, _, c, code in found}), 3)
+        self.assertTrue(all(st == 'cs' and not split.check('x', st, c, code) for _, st, c, code in found))
+        self.assertEqual(sum('#NDSR@' in w for w, _, _, _ in found), 1)
+        for invalid in (d[:8], movie(0), movie(len(d)), d[:12] + b'xxxx' + d[16:]):
+            found = []
+            split.scan_blob(invalid, 'Movie/x.dat', found)
+            self.assertEqual(found, [])
+
     def test_key_ignores_the_offset_word(self):
         """the host's key takes the first 0x48 bytes with +0x30 zeroed: a section's code offset does not change its key"""
         found = split.ndve_shaders(pack(), 'x')

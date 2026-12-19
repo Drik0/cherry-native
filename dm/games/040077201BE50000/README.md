@@ -41,6 +41,8 @@ Moving objects get their ambient light from eight values per object in a storage
 
 ## Found on this game
 
+- [Compute texture handles after GPU writes](../../../docs/reference/rendering.md#compute-texture-handles-after-gpu-writes). Compute shader `f59db619b5c0be33` reads a dynamic table. The connection to dark outdoor courses or a timeout remains open.
+
 - [A game that reads the amiibo state without importing Initialize](../../../docs/reference/services.md#a-game-that-reads-the-amiibo-state-without-importing-initialize): current (2026-11-20). 0.3.45-aw24, the first build with upstream v0.3.45, aborted at boot (`nfp:user`, Result 0xe15); answered as before from 0.3.45-aw25 on.
 - Compute dispatches that wait for each other: its particle systems.
 - PMAP records in phx's PDAT archives: its shaders, and a loose NDSR file.

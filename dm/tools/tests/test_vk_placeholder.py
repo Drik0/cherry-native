@@ -18,7 +18,7 @@ class Placeholder(unittest.TestCase):
         #include <stdint.h>
         #include <string.h>
         #include "dm/gfx/nvn/include/nvn.h"
-        #include "dm/gfx/nvn/dmsh_abi_vk.h"
+        #include "dm/gfx/vk_android/vka_bind.h"
         typedef uintptr_t VkImageView;
         typedef int VkFormat;
         typedef int VkImageViewType;
@@ -30,7 +30,7 @@ class Placeholder(unittest.TestCase):
             VK_IMAGE_VIEW_TYPE_2D_ARRAY = 5, VK_IMAGE_VIEW_TYPE_CUBE_ARRAY = 6 };
         typedef struct { struct { int target, format, width, height, depth, levels, flags; } d;
             int L; uint64_t serial; } tex_t;
-        typedef struct { struct { VkFormat vk; } f; uint32_t layers; } vka_img;
+        typedef struct { struct { VkFormat vk; } f; uint32_t layers, holds; } vka_img;
         static int g_cb, made, wrong_format, views;
         static vka_img images[9];
         static void nvn_tex_layout(const void *d, void *l) { (void)d; (void)l; }
@@ -49,12 +49,14 @@ class Placeholder(unittest.TestCase):
             im->layers = t->d.target == NVN_TEXTURE_TARGET_3D ? 1 : 6;
             return im;
         }
+        static vka_img *vka_tex_ref(vka_img *im) { im->holds++; return im; }
+        // The placeholders are held for good, so the image cache's prune never destroys them while their views are cached
         // A cold image with only its own format allowed: no learned pairs and
         // no driver null descriptors to hide an invalid integer placeholder.
         static VkImageView vka_view(vka_img *im, VkFormat fmt, VkImageViewType type,
                 int aspect, uint32_t l, uint32_t nl, uint32_t a, uint32_t na, const void *swz) {
             (void)aspect; (void)swz; assert(l == 0 && nl == 1 && a == 0);
-            assert(na <= im->layers);
+            assert(im->holds == 1 && na <= im->layers);
             if (type == VK_IMAGE_VIEW_TYPE_CUBE || type == VK_IMAGE_VIEW_TYPE_CUBE_ARRAY) assert(na == 6);
             if (fmt != im->f.vk) { wrong_format++; return VK_NULL_HANDLE; }
             return (VkImageView)++views;
@@ -73,7 +75,9 @@ class Placeholder(unittest.TestCase):
                         assert(placeholder(dim, storage) == v);
                     }
             assert(wrong_format == 0 && made == 6);
+            for (int i = 0; i < made; i++) assert(images[i].holds == 1);
             assert(!placeholder(0, 0));
+            assert(!placeholder(1 | DMSH_VK_DIM_SINT | DMSH_VK_DIM_UINT, 1));
             assert(!placeholder(1 | DMSH_VK_DIM_MS, 0));
             assert(made == 6);
             return 0;

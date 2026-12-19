@@ -34,6 +34,10 @@ Same-build A/B on an Apple M6 (16 GB, 1920×1080, chain `deecb36e0cae`), Strande
 - Stock cap (`DM_FPS_TARGET=0`): `40.0 fps` (`p50 25.01 / p95 25.77 ms`), GPU `p50 15.76–15.90 ms`, CPU `8.05 W` (`201.2 mJ/frame`, `75–76%` P-core share).
 - `fps_target 60`: `59.6–60.0 fps` (`p50 16.64–16.68 / p95 17.35–17.52 ms`), GPU `p50 15.14–15.45 ms`, CPU `5.36–5.40 W` (`89.8–90.0 mJ/frame`, `51%` P-core share); title screen holds `60.0 fps` at `0.11 W` CPU energy (`1.8 mJ/frame`).
 
+## Android: settings and fixes from Elden Native
+
+Ported from [Elden Native](https://github.com/0xm3trix/elden-native) 0.26 and not yet measured in this build. The game page offers **Game output** (`DM_ER_OUTPUT`: 1080, 900 or 720 lines), **3D scene** (`DM_ER_SCENE`: the game's dynamic resolution, or 100 to 50%) and **Engine timing at 60 fps** (`DM_ER_TIMING=60`, off by default). They are written into the launch image at start, only for the main build above and only when the original words are there (`dm/host/elden_patch.h`), as is the guard for skipping Melina's cutscene. The render pass, target and shader corrections are the other `DM_ER_*` switches in [`docs/env_switches.tsv`](../../../docs/env_switches.tsv).
+
 ## Driving it on the Mac
 
 `python3 scripts/build_ipa_from_nsp.py <folder> --platform mac` unpacks the `.nup`, splits and compiles the 21,260 shaders (decoding the 5 `KRAK` shader bundles with `main`'s `OodleLZ_Decompress` via `DM_OODLE_SERVE`), and builds the Mac host.

@@ -10,6 +10,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
     {
         private const int NvnTextureBufferIndex = 2;   // nxnative: as BindlessToArray, see TryTableHandle
         private const int NvnSlotArrayLength = 32;      // nxnative: the arrays of GenerateBindlessAccess that are not indexed in the pools
+        private const int NvnImagePoolLength = 1 << 16;   // dmsh_abi_vk.h DMSH_VK_POOL_IMG_COUNT
         private const int NvnSeparateSamplerBase = 0x568;   // nxnative: c[2]'s separate sampler table (dmsh_abi.h DMSH_C2_SAMP), 128 slots of 8 bytes; a word there is a sampler handle, never a texture's
         private const int NvnSeparateSamplerEnd = NvnSeparateSamplerBase + 8 * 128;
 
@@ -53,7 +54,24 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
                 bool converted = table == TableHandle.Set && TryConvertBindless(block, resourceManager, gpuAccessor, texOp);
                 if (!converted && texOp.Inst == Instruction.ImageAtomic && texOp.Flags.HasFlag(TextureFlags.AtomicMetal))
                 {
-                    throw new NotSupportedException("Metal image atomics require a statically resolved image handle.");
+                    // A 32-bit atomic through a handle picked at run time indexes the images as the other image operations do (after nxnative). The format is the instruction's, or
+                    // an unsigned word where it takes the descriptor's and the operation does not depend on the sign
+                    if (texOp.Format == TextureFormat.Unknown)
+                    {
+                        if ((texOp.Flags & TextureFlags.AtomicMask) is TextureFlags.Minimum or TextureFlags.Maximum)
+                        {
+                            throw new NotSupportedException("Metal image min/max requires known descriptor signedness.");
+                        }
+
+                        texOp.Format = TextureFormat.R32Uint;
+                    }
+
+                    if (!GenerateBindlessAccess(block, resourceManager, gpuAccessor, texOp, node))
+                    {
+                        throw new NotSupportedException("Metal image atomics require a statically resolved image handle.");
+                    }
+
+                    continue;
                 }
 
                 if (!converted &&
@@ -384,7 +402,10 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             // nxnative: a pooled read takes its handle from any source. Its texture ID indexes the pool as the GPU's does, so where the handle comes from does not matter; a handle the
             // shader computes (RE Engine: a heap index from game memory or a uniform buffer, clamped to its range and ORed with a sampler ID) was deleted and read 0 before.
             // The slot arrays of images and buffer textures keep Ryujinx's limit: the replay binds them only for handles from c2's tables
-            if (!pooled && !IsBindlessHandleAllowed(bindlessHandle))
+            // An image other than a buffer image indexes the pool's images by its ID the same way (dmsh_abi_vk.h DMSH_VK_KIND_IMG_POOL; after nxnative), atomics included
+            bool pooledImage = texOp.Inst.IsImage() && (texOp.Type & SamplerType.Mask) != SamplerType.TextureBuffer;
+
+            if (!pooled && !pooledImage && !IsBindlessHandleAllowed(bindlessHandle))
             {
                 return false;
             }
@@ -396,7 +417,7 @@ namespace Ryujinx.Graphics.Shader.Translation.Optimizations
             block.Operations.AddBefore(node, new Operation(Instruction.BitwiseAnd, textureHandle, bindlessHandle, OperandHelper.Const(0xfffff)));
             block.Operations.AddBefore(node, new Operation(Instruction.ShiftRightU32, samplerHandle, bindlessHandle, OperandHelper.Const(20)));
 
-            int texturePoolLength = pooled ? Math.Max(BindlessToArray.MinimumArrayLength, gpuAccessor.QueryTextureArrayLengthFromPool()) : NvnSlotArrayLength;
+            int texturePoolLength = pooled ? Math.Max(BindlessToArray.MinimumArrayLength, gpuAccessor.QueryTextureArrayLengthFromPool()) : pooledImage ? NvnImagePoolLength : NvnSlotArrayLength;
 
             block.Operations.AddBefore(node, new Operation(Instruction.MinimumU32, textureIndex, textureHandle, OperandHelper.Const(texturePoolLength - 1)));
 

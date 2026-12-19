@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ELDEN RING's own settings (EldenSettings) and the join screen's Docked button (CtrlScreen) -->
+<resources>
+    <string name="er_output">Spielausgabe</string>
+    <string name="er_scene">3D-Szene</string>
+    <string name="er_scene_dynamic">Dynamisch (wie im Spiel)</string>
+    <string name="er_default">Standard</string>
+    <string name="er_next_start">Niedriger entlastet die GPU. Ab dem nächsten Start.</string>
+    <string name="er_fps60">Engine-Takt mit 60 fps</string>
+    <string name="er_fps60_on">Das Spiel läuft im Takt von 60 fps. Ab dem nächsten Start.</string>
+    <string name="er_fps60_off">Das Spiel behält sein eigenes Limit von 30 oder 40 fps.</string>
+    <string name="ctrl_dock">Zu Dock wechseln</string>
+    <string name="ctrl_dock_hint">Das Spiel hat erneut nach den Controllern gefragt: Manche Spiele erlauben im Handheld-Modus nur einen Spieler. Wechsle zu Dock und drücke dann OK.</string>
+</resources>

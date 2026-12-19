@@ -14,6 +14,8 @@
 #include "vka_memu_size.h"
 #include "vka_memu_helpers_spv.h"
 #include "vka_spvpatch.h"
+#include "vka_spv_wg32.h"   // MIT (DroidPlay Core #557)
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -69,14 +71,59 @@ static void derive_init(vka_shader *v, vka_shader *s, const dmsh_vk_entry *e, Vk
     v->frz_none = 1; v->memu = kind; v->e = e; v->key = e->key; v->chash = 0;
     if (kind == 2) { v->b = NULL; v->c1_len = 0; }
 }
+// A compute form's 32-lane warp as its whole workgroup where the compute stage's subgroups are narrower (vka_spv_wg32.h, from DroidPlay Core #557; GitHub issue #17):
+// a Mali's fixed 16 lanes, which the 64-lane library does not fit, so sg_plan gave compute one-invocation subgroups and every lane of a task / mesh workgroup read
+// lane 0 (the red "its output is likely wrong" line). Only on a fixed size of 4-16 with ballot, shuffle and arithmetic in compute; a module the rewrite does not take
+// (another subgroup operation, the game reading the subgroup's size or ID, a workgroup other than 32 x 1 x 1) goes the one-lane way as before.
+// DM_VK_MESH_WG32 (restart): 0 = off, 1 = on where it applies (default)
+static int wg32_size(void) {
+    static int v = -1; if (v >= 0) return v;
+    const uint32_t need = VK_SUBGROUP_FEATURE_BALLOT_BIT | VK_SUBGROUP_FEATURE_SHUFFLE_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT;
+    uint32_t sz = V.subgroup_size;
+    int ok = VKA_ENV("DM_VK_MESH_WG32", 1) && V.subgroup_min == V.subgroup_max && sz == V.subgroup_max && sz >= 4 && sz < 32 && !(sz & (sz - 1)) &&
+             (V.subgroup_stages & VK_SHADER_STAGE_COMPUTE_BIT) && (V.subgroup_ops & need) == need && !vka_shader_sg_pin(DMSH_VK_STAGE_CS);
+    v = ok ? (int)sz : 0;
+    if (v) VLOGQ(draw, "task / mesh compute forms: the 32-lane warp as the workgroup on %u-lane subgroups (DM_VK_MESH_WG32=0: one-invocation subgroups)", sz);
+    return v;
+}
+// o[*on] → the rewritten words (malloc'd, *on updated), or NULL when the module is not taken (logged for the first few)
+static uint32_t *wg32_rewrite(uint64_t key, const uint32_t *o, size_t *on) {
+    size_t n = *on; if (n < 5) return NULL;
+    uint32_t bound = o[3]; uint8_t *div = malloc(bound ? bound : 1); uint32_t *dsc = malloc(SPV_WG32_DIV_SC(bound, n) * 4), *sc = malloc((size_t)bound * 2 * 4 + 4);
+    uint32_t *r = NULL; size_t need = 0, rn = 0; int what = 0, made = 0, part = 0;
+    if (div && dsc && sc && spv_wg32_wanted(o, n)) {
+        if (!spv_wg32_div(o, n, div, dsc)) { free(div); div = NULL; }   // could not tell: every site per subgroup is not safe either, so none is left to it
+        else {
+            spv_wg32(o, n, (uint32_t)wg32_size(), div, sc, NULL, 0, &need, &what, &made, &part);
+            if (need && (r = malloc(need * 4))) rn = spv_wg32(o, n, (uint32_t)wg32_size(), div, sc, r, need, &need, &what, &made, &part);
+        }
+    }
+    free(div); free(dsc); free(sc);
+    static _Atomic int c;
+    if (!rn) { free(r); if ((what & SPV_WG32_OTHER) && atomic_fetch_add(&c, 1) < 8) VRED("shader %016llx: its compute form's warp not made the workgroup (another subgroup operation or built-in): one-invocation subgroups", (unsigned long long)key); return NULL; }
+    if (atomic_fetch_add(&c, 1) < 8) VLOGQ(draw, "shader %016llx: compute form's warp as the workgroup (%d sites through workgroup memory, %d per subgroup)", (unsigned long long)key, made, part);
+    *on = rn; return r;
+}
 // Both the draw and the predictor build this module. Its entry is allocated with the shader.
 static vka_shader *memu_make_cs(vka_shader *s, int gl, int soa, int trial) {
     char err[256] = ""; size_t nb = 0, fn = 0, on = 0;
+    VkShaderModule mod = VK_NULL_HANDLE;
+    if ((s->e->flags & DMSH_VK_F_SUBGROUP) && wg32_size()) {   // the warp as the workgroup, from the module as built; else the one-lane way below
+        uint32_t *w = vka_shader_memu_raw_words(s, &nb, err, sizeof err);
+        uint32_t *fz = w ? vka_spv_spec_freeze(w, nb / 4, DMSH_VK_SPEC_GL_DEPTH, (uint32_t)gl, &fn) : NULL;
+        uint32_t *o = w ? vka_memu_cs(fz ? fz : w, fz ? fn : nb / 4, soa, &on, err, sizeof err) : NULL;
+        uint32_t *g = o ? wg32_rewrite(s->key, o, &on) : NULL;
+        if (g) mod = make_module(g, on);
+        free(w); free(fz); free(o); free(g);
+        err[0] = 0; nb = fn = on = 0;
+    }
+    if (!mod) {
     uint32_t *w = vka_shader_memu_words(s, &nb, err, sizeof err);
     uint32_t *fz = w ? vka_spv_spec_freeze(w, nb / 4, DMSH_VK_SPEC_GL_DEPTH, (uint32_t)gl, &fn) : NULL;   // (folded: Qualcomm's lanes read 0 in a compute module with a specialization constant)
     uint32_t *o = w ? vka_memu_cs(fz ? fz : w, fz ? fn : nb / 4, soa, &on, err, sizeof err) : NULL;
-    VkShaderModule mod = o ? make_module(o, on) : VK_NULL_HANDLE;
+    mod = o ? make_module(o, on) : VK_NULL_HANDLE;
     free(w); free(fz); free(o);
+    }
     if (!mod) { static _Atomic int n; if (!trial && atomic_fetch_add(&n, 1) < 16) VRED("%s shader %016llx: its compute form not made (%s); its draws are skipped", stage_name(s->e->stage), (unsigned long long)s->key, err[0] ? err : "vkCreateShaderModule failed"); return NULL; }
     vka_shader *v = malloc(sizeof *v + sizeof(dmsh_vk_entry));
     if (!v) { vk.vkDestroyShaderModule(V.dev, mod, NULL); return NULL; }
@@ -315,6 +362,12 @@ int vka_memu_arena(VkCommandBuffer cb, VkBuffer *buf, VkBuffer *ctl, uint32_t *c
         old_reap(done);
         for (int i = 0; i < NARENA && k < 0; i++) if (g_ar[i].cp && !g_ar[i].used && g_ar[i].fence <= done) k = i;
         for (int i = 0; i < NARENA && k < 0; i++) if (!g_ar[i].cp) k = i;
+        if (k < 0) {
+            // Every arena is still in flight: wait for the earliest one whose fence is already on the queue (never an unsignalled parked commit, which this thread would release later)
+            uint64_t queued = vka_fence_queued(), best_f = UINT64_MAX; int best = -1;
+            for (int i = 0; i < NARENA; i++) if (g_ar[i].buf && !g_ar[i].used && g_ar[i].fence <= queued && g_ar[i].fence < best_f) { best_f = g_ar[i].fence; best = i; }
+            if (best >= 0 && vka_wait_done(best_f, vka_hang_ns())) k = best;
+        }
         if (k < 0) { VRED_ONCE("mesh draws through compute: more than %d submissions in flight with them; the draws of this one are skipped", NARENA); return 0; }
         arena *a = &g_ar[k];
         if (!predict) { want = g_big.words > start ? g_big.words : start; if (g_grow > want) want = g_grow; }

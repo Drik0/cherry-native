@@ -172,6 +172,22 @@ def ncz(original, blocks):
             + b''.join(struct.pack('<I', len(p)) for p in pieces) + b''.join(pieces))
 
 
+def converted_card():
+    fixture = Fixture()
+    downloads = {}
+
+    def encode(plain):
+        header = bytearray(plain)
+        header[0x204] = 1
+        original = fixture.encrypt(header)
+        downloads[original] = fixture.encrypt(plain)
+        return original
+
+    game = {'blob': b'0123456789abcdef' * 19000}
+    original = fx.build('game', fx.TID, 0, game, encode=encode)
+    return original, [(name, downloads[blob]) for name, blob in entries(original)]
+
+
 @unittest.skipUnless(shutil.which('javac') and shutil.which('openssl'), 'JDK and OpenSSL required')
 class Formats(fx.Base):
     @classmethod
@@ -220,6 +236,31 @@ class Formats(fx.Base):
         length, = struct.unpack_from('<Q', cut, 0x1000 + 16 + 64 + 8)
         struct.pack_into('<Q', cut, 0x1000 + 16 + 64 + 8, length - 512)
         self.convert(self.write('cut.xci', cut), 'outside')
+
+    def test_converted_card(self):
+        original, converted = converted_card()
+        expected = self.convert(self.write('original.nsp', original)).read_bytes()
+        output = self.convert(self.write('converted.nsp', fx.pfs0(converted)))
+        self.assertEqual(output.read_bytes(), expected)
+        for i, (name, payload) in enumerate(converted):
+            with self.subTest(entry=name):
+                damaged = converted.copy()
+                damaged[i] = (name, payload[:-1] + bytes([payload[-1] ^ 1]))
+                self.convert(self.write('damaged.nsp', fx.pfs0(damaged)), 'SHA-256')
+
+    @unittest.skipUnless(shutil.which('zstd'), 'zstd fixture encoder required')
+    def test_converted_card_ncz(self):
+        original, converted = converted_card()
+        expected = self.convert(self.write('original.nsp', original)).read_bytes()
+        name, program = converted[0]
+        for corrupt in (False, True):
+            payload = program[:-1] + bytes([program[-1] ^ int(corrupt)])
+            compressed = [(name[:-1] + 'z', ncz(payload, True))] + converted[1:]
+            source = self.write('converted.nsz', fx.pfs0(compressed))
+            if corrupt:
+                self.convert(source, 'reconstructed NCA content ID mismatch')
+            else:
+                self.assertEqual(self.convert(source).read_bytes(), expected)
 
     def test_root_header_length(self):
         cartridge = xci(entries(fx.build('game', fx.TID, 0, fx.GAME0)))

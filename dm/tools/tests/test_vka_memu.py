@@ -38,7 +38,11 @@ class Memu(unittest.TestCase):
         abi = dict(re.findall(r'^#define (VKA_MEMU_\w+) (\d+)', (VKA / 'vka_memu_abi.h').read_text(), re.M))
         words = {k: int(v) for k, v in abi.items() if k.startswith('VKA_MEMU_R_')}
         size = int(abi['VKA_MEMU_REC_WORDS'])
-        spans = {'VKA_MEMU_R_TASK_X': 3, 'VKA_MEMU_R_MESH_X': 3, 'VKA_MEMU_R_DRAW': 5}
+        spans = {'VKA_MEMU_R_TASK_X': 3, 'VKA_MEMU_R_MESH_X': 3, 'VKA_MEMU_R_DRAW': 5, 'VKA_MEMU_R_MESH_XA': 3}
+        # (the dispatch arguments Turnip loads as constants straight from the record: each at a 16-byte boundary of it, the record a multiple of 16 bytes)
+        for k in ('VKA_MEMU_R_TASK_X', 'VKA_MEMU_R_MESH_XA'):
+            self.assertEqual(words[k] * 4 % 16, 0, k)
+        self.assertEqual(size * 4 % 16, 0)
         taken = {}
         for k, v in words.items():
             for w in range(v, v + spans.get(k, 1)):

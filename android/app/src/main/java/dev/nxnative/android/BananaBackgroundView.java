@@ -70,8 +70,23 @@ public final class BananaBackgroundView extends View implements Choreographer.Fr
 
     private boolean running() { return mode == 0 && wanted && attached && ValueAnimator.areAnimatorsEnabled() && dev.peanuts.ui.Backdrop.moves(this); }   // PEANUTS: the theme's background moves or stands still, and reduced motion stops it (dev.peanuts.ui.Backdrop)
 
+    private long redrawUntil;   // redraw: frames are asked for until then (uptime)
+
+    /**
+     * The whole window drawn again in every frame for a short while after a page took another's place. On a background that stands still the frames after the swap only
+     * covered the new page's rows, and the old page's cards stayed on the screen below them until the next touch (seen frame by frame in a recording of a phone, 2026-12-19;
+     * why the phone loses the first full frame is not known, so this is a workaround). This view is as large as the window, so drawing it covers all of it.
+     */
+    public void redraw() {
+        redrawUntil = SystemClock.uptimeMillis() + 400;
+        invalidate();
+        update();
+    }
+
+    private boolean redrawing() { return attached && SystemClock.uptimeMillis() < redrawUntil; }
+
     private void update() {
-        boolean running = running();
+        boolean running = running() || redrawing();
         if (running && !posted) {
             lastNs = 0;
             posted = true;
@@ -84,7 +99,14 @@ public final class BananaBackgroundView extends View implements Choreographer.Fr
 
     @Override public void doFrame(long nowNs) {
         posted = false;
-        if (!running()) return;
+        if (!running()) {
+            if (!redrawing()) return;
+            lastNs = 0;   // the drift stands still: only drawn again
+            invalidate();
+            posted = true;
+            Choreographer.getInstance().postFrameCallback(this);
+            return;
+        }
         if (lastNs == 0) lastNs = nowNs;
         long dt = nowNs - lastNs;
         if (dt >= MIN_FRAME_NS) {

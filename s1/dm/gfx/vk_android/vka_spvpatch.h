@@ -24,6 +24,11 @@ uint32_t *vka_spv_spec_freeze(const uint32_t *w, size_t nw, uint32_t spec_id, ui
 // The module's float storage images of unknown format at set 0 bindings base + n (n in umask / smask) as images of uint / int sampled type, each read and written texel
 // bit-cast, for integer textures bound to them (a formatted surface access moves register bits the texture's format reads): malloc'd (*out_nw words), NULL with the reason in err
 uint32_t *vka_spv_img_retype(const uint32_t *w, size_t nw, uint32_t base, uint64_t umask, uint64_t smask, size_t *out_nw, char *err, size_t errn);
+// The module w with the samples of the rectangle textures at set 0 bindings base + n (n in mask) given normalized coordinates: coord.xy * scale / textureSize (vka_spvpatch.c)
+uint32_t *vka_spv_rect_norm(const uint32_t *w, size_t nw, uint32_t base, uint64_t mask, float scale, size_t *out_nw, char *err, size_t errn);
+// A pipeline's texture masks: a binding in umask alone is retyped uint, in smask alone int, in both a rectangle texture. The last bit in both: those are scaled images
+#define VKA_RECT_SCALED (1ull << 63)
+uint32_t *vka_spv_tex_variant(const uint32_t *w, size_t nw, uint32_t base, uint64_t umask, uint64_t smask, float scale, size_t *out_nw, char *err, size_t errn);
 // PEANUTS: the module's integer storage images at set 0 bindings base + n (n in fmask) as float images of unknown format, for float textures bound to them: each read gives the
 // shader the bits a Switch surface access does (raw R32G32 on RGBA16F, h4mask, or R32 on RG16F, h2mask: the texel's halves packed; else the floats bit-cast), writes the
 // other way: malloc'd (*out_nw words), NULL with the reason in err (vka_spvpatch.c)
@@ -85,6 +90,25 @@ uint32_t *vka_spv_cs_img_ubo(const uint32_t *w, size_t nw,
                              uint64_t used_bind_mask,
                              vka_csimg_site *sites, int max_sites, int *nsites,
                              size_t *out_nw, char *err, size_t errn);
+// Multi-target global-memory helpers that bounds-check a non-c0 uniform-buffer pointer (SBUF_UBO) using Cbuf(slot, off+2) as a buffer size before falling back to GMEM_MAP:
+// game UBOs carry raw 64-bit pointers without a size word, so the following UBO word falsely matches addresses in other pools and reads out of bounds (returning 0) instead of
+// reaching GMEM_MAP. Bypass those checks so the helper goes directly to its GMEM_MAP fallback. NULL with err empty when nothing matches.
+uint32_t *vka_spv_gmem_bypass(const uint32_t *w, size_t nw, uint32_t base_binding, uint64_t cbuf_mask, uint64_t sbuf_ubo_mask, uint32_t gmem_binding, size_t *out_nw, int *sites, char *err, size_t errn);
+// PEANUTS end
+
+// PEANUTS begin: the word indexes of the ids instruction in (len words, in[0] its opcode word) names, by the operand layouts of the SPIR-V grammar
+// (vka_spv_operands.h): pos (room for len) gets each one but the result id, *res the result id's index and *rtype the result type's (0: none). 1 when the layout
+// read the instruction; 0 when its opcode is not in the table or its words do not fit the layout: pos then has every word from 1 on (any may be an id)
+int vka_spv_ids(const uint32_t *in, size_t len, uint32_t *pos, size_t *npos, size_t *res, size_t *rtype);
+// A module whose 64-bit integers only carry physical storage buffer addresses (the translator's uvec2 -> OpBitcast to a 64-bit integer -> OpConvertUToPtr) made
+// without them, for a device without shaderInt64 (vka_spvpatch.c): each such OpConvertUToPtr becomes an OpBitcast of the uvec2 to the pointer, and the 64-bit
+// bit-casts, the 64-bit integer type, their names and decorations and the Int64 capability go. A malloc'd copy (lo->nwords words; lo->lowered the conversions
+// rewritten); NULL with lo->why empty when the module declares no Int64; NULL with the reason in lo->why when a 64-bit integer is used any other way (nothing
+// is rewritten then)
+typedef struct { size_t nwords; int lowered; char why[160]; } vka_addr64_res;
+uint32_t *vka_spv_lower_addr64(vka_addr64_res *lo, const uint32_t *spv, size_t nspv);
+// Whether every module made goes through vka_spv_lower_addr64: sw the DM_VK_I64_ADDR_LOWER value (-1 unset, 0 off, else on), has_int64 the device's shaderInt64
+static inline int vka_spv_addr64_wanted(int sw, int has_int64) { return sw < 0 ? !has_int64 : sw != 0; }
 // PEANUTS end
 // The library's NonUniform marks taken out (vk_android_spv.py mark_nonuniform / nonuniform_arrays), for a device without shaderSampledImageArrayNonUniformIndexing (a
 // Vulkan 1.1 Legacy device, or a driver that does not report it): every NonUniform decoration, the ShaderNonUniform and sampled / storage image array NonUniform

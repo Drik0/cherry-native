@@ -258,14 +258,24 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Fix:** `shader_split.py` reads a file that starts like an `.hvp` by its entry table (`hvp_table`, `dm/gfx/tools/hvp.py`; a file whose table does not fit goes on to the other readers). Each entry is decoded and checked: the LZO1X stream must end on its end marker, use all its bytes and decode to the stated size. A SERZ package's records are checked like any section (`zfx_shaders`), and vertex i and pixel i share the label `<package>#ZFX#var<i>`, which pairs them as `var_pairs` pairs any program's stages, and `shader_map.tsv`'s header names them `Blobfish ZFX`. A package with unequal vertex and pixel counts prints `[RED]` and gives no pairs. Every other entry is scanned as a loose file. `test_split_hvp.py` covers the LZO1X decoder, the entry table and its directories, the pairs and a file that only starts like an `.hvp`, on synthetic files.
 - **Found on:** Brotato (`01002EF01A316000`) 1.1.14.5a: `boot.hvp` (2 MB, 747 files) holds 96 `.zfx` packages, 12 of them for `nx`, with 24 shaders (8 vertex variants and 8 pixel variants in `custom_flash_shader_instancing.zfx`). `data.hvp` (382 MB, 9,978 files) holds none. Before the reader, 8 of the shaders the game drew with were missing and up to 20 % of the draws in a wave were skipped. With it, no draw is skipped. The game also combines shaders across packages (one vertex shader is shared by four of them), and every combination seen on the device is in the pairs.
 
+### Read NVN records from Telltale Switch shader archives
+
+**Symptom and cause.** Both Minecraft Story Mode titles keep their shaders in TTARCH2 archives. The splitter could not extract their length-prefixed NVN payloads.
+
+**Fix.** Read the stored TTARCH2 index and decode only .t3fxpack entries. Validate chunk boundaries and the paired code and control lengths.
+
+**Found on.** The splits yield 2,695 and 102,136 shaders. Both titles ran for over 10 minutes on an AYN Thor with Turnip 27.0.0-R2.
+
 ### BNSH files in TT Games' DAT archives
 
 <!-- PEANUTS(upstream-candidate): the TT Games DAT reader, first met on LEGO CITY UNDERCOVER -->
 
 - **Symptom:** the split finds only the GLSLC outputs in `main` (`shaders: 331 …; sources main 331`), and the RomFS is a few multi-GB `GAME*.DAT` files (an update adds `PATCH.DAT`) whose first u32 has its top bit set.
-- **Cause:** TT Games' engine keeps its files in DAT archives: the first u32 gives the index's place (`((v ^ 0xffffffff) << 8) + 0x100` with the top bit set), the big-endian index (`.CC40TAD`, version -11) a name table, a name tree of 12-byte entries and a 16-byte entry per file (u64 offset, stored length, length with bit 31 set when compressed). A compressed file is a run of `RFPK` chunks (u32 stored length, u32 length; equal lengths mean stored), each a RefPack-like stream with its own bit layout (the game's `unref`), or `ZIPX` chunks (RC4, the key the chunk's length; the `.txt` files). The shaders are BNSH files of one stage each in the `.nnx_shaders` resources, which no stored byte shows.
+- **Cause:** TT Games' engine keeps its files in DAT archives: the first u32 gives the index's place (`((v ^ 0xffffffff) << 8) + 0x100` with the top bit set), the big-endian index (`.CC40TAD`, version -11 or -12) a name table, a name tree of 12-byte entries and a 16-byte entry per file (u64 offset, stored length, length with bit 31 set when compressed). A compressed file is a run of `RFPK` chunks (u32 stored length, u32 length; equal lengths mean stored), each a RefPack-like stream with its own bit layout (the game's `unref`), or `ZIPX` chunks (RC4, the key the chunk's length; the `.txt` files). The shaders are BNSH files of one stage each in the `.nnx_shaders` resources, which no stored byte shows.
 - **Fix:** `shader_split.py` lists every archive by its index (`ttdat_jobs`, `dm/gfx/tools/ttdat.py`), decodes each file in ranges of about equal length and scans it as a loose file (`ttdat_shaders`). The decoder is the game's `unref` op for op. In pure Python the full split of the five archives (14.7 GB of files) takes about an hour on 8 threads. Test: `test_split_ttdat.py`.
 - **Found on:** [LEGO CITY UNDERCOVER](../../dm/games/010085500130A000/README.md): 5 archives, 75,792 files, 24,393 shaders (23,731 first found in 1,053 of the 3,527 `.nnx_shaders` files, 662 in `main`).
+- **Version -12:** the same layout, with more bytes after the file table that the reader does not need. Until the reader took -12 the split ended with `[RED] /GAME.DAT: the DAT index cannot be read (index version -12: only -11 is known); scanned as one file` for each archive and found only the shaders in `main`. Test: `test_split_ttdat.py`.
+- **Found on (version -12):** LEGO DC Super-Villains (`010070D009FEC000`): 8 archives, 13,959 shaders (13,498 from the DAT files, 461 in `main`).
 
 ### Gust's chunked zlib `.gz` files
 
@@ -321,6 +331,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Reader:** each control section names its code length (+0x704), so the code is the bytes right before it, and every block must start where the previous one ended (`mtspk_shaders`). The tables that say which vertex and pixel shaders the engine combines are not read: the vertex shaders are paired with the single-stage cover (one pixel shader reads every input any of them reads).
 - **Note:** `CustomShaderPackage.mfx` (`MFX\0`, the effect descriptions) holds no shader code, and neither `main` nor any other ARC entry does.
 - **Found on:** [The Great Ace Attorney Chronicles](../../dm/games/010036E00FB20000/README.md) (Capcom's MT Framework): all 460 build, with Mario's binding layout; every binding decodes.
+
+<!-- PEANUTS(upstream-candidate): ARC v9 and headed SPK records -->
+### ARC version 9 and headed SPK records
+
+- **Symptom:** Shader extraction stops on MT Framework archives whose directory is version 9, and on SPK packages whose records are not back to back.
+- **Cause:** `mtarc_members` accepted only version 7. Version 9 entries are 0x54 bytes: a 64-byte path, the type hash, the stored length, the length, a separate flags word (2 in every entry) and the offset; the first member starts at 0x8000, and every member is a zlib stream, even when the stream is longer than or equal to the data (a 0x10-byte member stored in 0x18 bytes). Separately, `mtspk_shaders` assumed every shader is a code area directly followed by its control section. Resident Evil HD Remaster's packages put variable-length binding data and a 0x20-byte header in front of each control section instead, so the records are not contiguous.
+- **Fix:** `mtarc_members` accepts version 9 alongside version 7 and bounds each zlib inflation to the entry's declared length. `mtspk_headed` accepts a control section only with its 0x20-byte header (the package hash at SPK +4, control and code lengths, and a zero word) directly in front of it, without overlapping the previous record; `mtspk_headed_shaders` then follows the control section and the code area after it, and requires every control magic in the package to belong to one. `mtspk_shaders` dispatches to it and keeps yielding records one at a time. Synthetic version 7, version 9 and headed-package fixtures cover it in `dm/gfx/tests/test_mt_framework.py`.
+- **Found on:** Resident Evil HD Remaster (`010050F00BC1A000`): 3,899 version 9 archives, and 19,104 shaders in three headed packages (1,726, 56 and 17,322); all build.
 
 <!-- PEANUTS(upstream-candidate): ARC v7 entry widths -->
 ### ARC v7 archives with short paths
@@ -474,6 +492,13 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Fix:** `mgfx_effect` reads version 5 too, taking each shader through `glslc_shaders`; an XNB effect may end in zeros. The 7 `.dx11.mgfxo` files in `Resources` (MonoGame's stock effects) are version 5 as well: 5 hold GLSLC outputs and are read the same way, `EnvironmentMapEffect` and `SkinnedEffect` hold only DirectX bytecode and give no shader.
 - **Found on:** [Bastion](../../dm/games/010038600B27E000/README.md): 72 shaders, 24 pixel shaders in `Content/Effects` (no vertex shader: SpriteBatch's own pairs with them) and 48 in `Resources`.
 
+### MGFX version 10 effects (MonoGame 3.8.1+)
+
+- **Symptom:** the split ends with `unreadable: /Content/<name>.xnb: an XNB effect without an MGFX version 5, 8 or 10 effect of NVN shaders` for every effect, and only SpriteBatch's shaders in `main` are found (`shaders: 5`).
+- **Cause:** a newer MonoGame writes MGFX version 10 (`MGFX`, `0x0a`, profile `0x28`, u32 effect key). It is version 8's layout with every count and index widened to u32: the constant buffer count, each buffer's parameter count and `{u32 parameter, u16 offset}` entries, the shader count, the parameter, struct member and element counts, the annotation counts, the technique and pass counts, and each pass's vertex and pixel shader index (`0xffffffff` for none). The shader records (u8 stage, u32 length, control section and code area, then u8-counted samplers, constant buffer indices and attributes) are unchanged. The XNB's effect ends in a second `MGFX`.
+- **Fix:** `mgfx_effect` reads version 10 with `count()` in place of the u8 reads, and accepts the trailing `MGFX`. All 31 effects parse to their end.
+- **Found on:** Kynseed (`0100783020A1A000`): 101 shaders (58 pixel, 43 vertex; 37 from `Content`, 64 from `main`).
+
 ### Unity 2020.3 Shader objects in UnityFS bundles
 
 - **How it is stored:** Unity 2020.3 keeps each shader's compiled programs in its `Shader` object (class 48), in UnityFS bundles (`StreamingAssets/aa`) and in the player's own serialized files (`data.unity3d`, `Resources/unity default resources`).
@@ -497,6 +522,13 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Found on:** [Ace Attorney Investigations Collection](../../dm/games/010005501E68C000/README.md) (Unity 2022.3.17f1): 4,951 stage shaders: 2,475 vertex / pixel pairs (4,294 in the player's files, 517 built-ins, 140 in bundles) and one geometry shader, which Metal cannot express (its build fails).
 - **Note:** armyja's issue #17 proposed UnityPy and a reader of its own; neither was needed.
 
+### Unity 5.5 Shader objects, and a DirectX compute variant
+
+- **Symptom:** the split stops with `Unity serialized file without type trees, and no bundle has a Shader type tree of the same hash to borrow`; with the layouts in, it left a whole file out with `[RED] ... KEyeHistogram.0 vs: block out of bounds`.
+- **Cause:** Unity 5.5.0p1 has type hashes of its own. Its one compute shader also carries a D3D11 (`DXBC`) variant, which the reader tried to unpack as NVN code.
+- **Fix:** the 5.5 `Shader` hash `4496e93f…` reads with `SHADER_5_6` and the `ComputeShader` hash `781bfaa6…` with `COMPUTE_2017_4` (all 112 and the one object read to their last byte); a `DXBC` compute variant is skipped. Test: `test_unity_55.py`.
+- **Found on:** Ben 10 (`01006E1004404000`).
+
 ### Unity Shader layouts written out for players without bundles
 
 - **Symptom:** the split stopped with `no bundle has a Shader type tree of the same hash to borrow`.
@@ -509,6 +541,7 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
   - [Return of the Obra Dinn](../../dm/games/010032E00E6E2000/README.md) (Unity 2017.4.28f1): hash `266d5311…`. `SHADER_2017_4` derives from the 2018.3 layout by removing `m_HasProceduralInstancingVariant` and `m_NonModifiableTextures`, with the instancing flag retaining the alignment. It matches all 1,313 nodes and alignment flags in [AssetRipper's release type tree](https://github.com/AssetRipper/TypeTreeDumps/blob/main/StructsDump/release/2017.4.28f1.dump); the game note records the object census and exact-end checks.
   - [Donkey Kong Country Returns HD](../../dm/games/01009D901BC56000/README.md) (Unity 6000.0.28f1, no bundles): hash `2ec7223d…` matches BALL x PIT's Unity 6000.0.62f1 bundles. `SHADER_6000_0` derives from the 2022.3 layout by removing each pass's `m_EditorDataHash` and `m_Platforms` arrays and appending the shader's `m_AssetGUID`. The generated tree equals the bundle tree in types, field order and alignment flags; the game note records the object census and build results.
   - LEGO Builder's Journey (Unity 2021.2.13f1, provisional profile: every serialized file is stripped and no bundle carries a `Shader` tree): hash `d8236c9b…`. `SHADER_2021_2` is written from [AssetRipper's 2021.2.13f1 release tree](https://github.com/AssetRipper/TypeTreeDumps/blob/main/StructsDump/release/2021.2.13f1.dump) and matches it node for node (2,174 nodes, the alignment flags included): its subprograms drop the local keyword list (as Unity 2022 does), keep their parameters and use signed 64-bit requirements; each pass appends `m_SerializedKeywordStateMask`, and the parsed form adds keyword names and flags. All 195 `Shader` objects read to their exact ends, and the split finds 9,410 stage shaders (3,567 vertex, 3,571 pixel, 2,271 compute, one geometry) in the player's files and `main`.
+  - Unity 2019.2.5f1 (hash `ba38e7fa…`, a stripped player whose serialized files carry no type trees and whose bundles carry no `Shader` tree): `SHADER_2019_2` derives from the 2019.4 layout by removing the ray tracing program (2019.3) and restoring 2018.3's single `offsets` / `compressedLengths` / `decompressedLengths` list (2019.3's segments), checked node for node against [AssetRipper's 2019.2.5f1 release tree](https://github.com/AssetRipper/TypeTreeDumps/blob/main/StructsDump/release/2019.2.5f1.dump) (1,345 nodes, the alignment flags included); every `Shader` object of that player's files reads to its exact end. The game's profile is a pull request of its own.
   - Dodgeball Academia (Unity 2019.4.21f1, provisional profile: every serialized file is stripped and no bundle carries a `Shader` tree): hash `ed2a06ce…`. `SHADER_2019_4` derives from the 2018.3 layout, checked node for node against [AssetRipper's 2019.4.21f1 release tree](https://github.com/AssetRipper/TypeTreeDumps/blob/main/StructsDump/release/2019.4.21f1.dump) (1,481 nodes, the alignment flags included) and equal to the tree [Subnautica](../../dm/games/0100429011144000/README.md)'s Unity 2019.4.36f1 bundles carry under the same hash: global and local keyword indices in each subprogram, a ray tracing program in each pass, and 2019.3's segments (one `offsets` / `compressedLengths` / `decompressedLengths` list per platform); the parameters stay in each subprogram, without `m_CommonParameters`. All 62 `Shader` objects read to their exact ends, and the split finds 7,996 stage shaders (4,162 vertex, 3,778 pixel, 55 compute, one geometry) where 11 came from `main` alone.
   - INSIDE (Unity 5.6.4p1, profile in a pull request of its own: its serialized files carry no type trees and no bundle carries a `Shader` tree): hash `a70f7abc…`. `SHADER_5_6` is equal to [AssetRipper's 5.6.4f1 release tree](https://github.com/AssetRipper/TypeTreeDumps/blob/main/StructsDump/release/5.6.4f1.dump) node for node (1,137 nodes, the alignment flags included; there is no 5.6.4p1 dump). The shader state's names are plain strings, the parameters stay in each subprogram, one segment per platform. A tester's split with the same bytes read found 2,246 stage shaders (2,230 from the player's files, 16 in `main`); whether each `Shader` object reads to its exact end was not checked.
 - **Note:** a Unity version whose `Shader` hash is not in the table still stops with the same message; read its tree from any bundle of that Unity version, or from AssetRipper's TypeTreeDumps for that exact version (compared node for node, the alignment flags included), and add it with its hash to `KNOWN_TREES` and to `dm/gfx/tests/test_unity_known_trees.py`. To read one file of the RomFS, read it from the dump folder or the packed image (`dm/tools/romfs.py`).
@@ -555,12 +588,27 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Found on:** [DRAGON QUEST VII Reimagined](../../dm/games/0100A9D01C446000/README.md) (Unreal Engine 4.27): 62,901 unique shaders (10,114 vertex, 50,756 pixel, 1,968 compute, 63 geometry).
 - **Note:** its fragment shaders carry no output types either: one global shader writes integers bit-cast into a float output to an `R8Uint` target, listed in the profile's `shader_facts_manual.tsv` ([Integer fragment outputs declared by hand](#integer-fragment-outputs-declared-by-hand)).
 
+### A shared Unreal shader pak is also scanned as a loose file
+
+- **Symptom:** A shader split fails on a control header inside a code area, after the Unreal libraries decoded successfully.
+- **Cause:** A pak containing shared shader archives was decoded by the Unreal path and then scanned as a loose file. Container bytes can resemble an unwrapped NVN record.
+- **Fix:** Keep recognized shared shader paks out of the loose-file scan. The shared libraries still come from the Unreal decoder, and paks with inline shaders still have member jobs.
+- **Found on:** [Pikmin 4](../../dm/games/0100B7C00933A000/README.md) 2.0.0.
+
 ### Unreal Engine 4.20 shader code archives (version 1, zlib)
 
 - **Symptom:** the split of an Unreal Engine 4.20 game ends with 0 shaders and no red line: its paks read, but nothing in them is taken.
 - **Cause:** the shaders are in version 1 shader code archives (`ShaderArchive-<name>-GLSL_SWITCH.ushaderbytecode` in `pakchunk0-Switch.pak`), not inline in the cooked packages. A version 1 archive is a u32 version, an i32 count, a packed 37-byte entry per shader (20-byte hash, u64 offset, u32 size, u32 raw size, u8 frequency) and the code; a shader whose size differs from its raw size is one zlib stream, and each inflates to an LSLG record. The split read version 2 archives only, decoded beforehand on the Mac. <!-- PEANUTS -->
 - **Fix:** `uepak.py` `archive_v1_decoded` turns a version 1 archive into the version 2 layout with every shader inflated, and `v1_archives` finds them in the RomFS's legacy paks (a patch pak's copy over the others'); `shader_split.py` splits them when `DM_UE_SHADERS` has no decoded archives. No game decoder or Mac is needed, so the phone's Prepare splits them too. <!-- PEANUTS -->
 - **Found on:** Spyro Reignited Trilogy 1.01 (`010077B00E046000`): `ShaderArchive-Global-GLSL_SWITCH.ushaderbytecode` (1,303 shaders) and `ShaderArchive-Falcon-GLSL_SWITCH.ushaderbytecode` (56,353), 56,983 shaders after the split. <!-- PEANUTS -->
+
+### Read early Unreal version 8 pak archives
+
+**Symptom and cause.** Minecraft Dungeons stores its NVN libraries in an early Unreal version 8 pak. The existing pak reader skipped the archive.
+
+**Fix.** Read the four-method footer and byte-sized compression method, then pass the version 1 deflate shader archives through the existing decoder.
+
+**Found on.** The split produces 14,903 NVN shaders. Dungeons ran 613.7 seconds in Squid Coast at 60 fps on Turnip 27.0.0-R2.
 
 ### Unreal Engine 5.6 IoStore shader libraries
 
@@ -627,6 +675,13 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Fix:** `uepak.py` reads every `.utoc` under the RomFS (`io_tocs`, in mount order: the base game's containers, then `_P` patches and numbered `_0_P`, `_1_P`, … patches, `mount_order`, case-insensitive `_P` marker) and resolves a group's chunk ID in any of them; a library chunk ID two containers share is taken from the later (patch) one, whose tables are the current set. TOC metadata is read without a key; `Toc.read` refuses encrypted data without a key only when the selected library or group needs it, so an encrypted group-only container is refused and a fully superseded encrypted library is never read.
 - **Found on:** LEGO Horizon Adventures (update v262144, Unreal Engine 5; provisional profile): the update's `Glow/Content/Paks/Glow-Switch_0_P.utoc` over the base's `Glow-Switch.utoc`; 20,889 shaders in its two libraries, 20,880 unique after the split.
 
+### IoStore shader libraries in an encrypted container
+
+- **Symptom:** `[RED] …/Blossom/Content/Paks/pakchunk0-Switch.utoc: the container is encrypted and no key was given` from the NSP script at `UE shader decode` (`decode_ue_shaders`), and the same stop in the phone's Unreal shader decode (`ue_ondevice.py`), which calls the same `uepak.job`.
+- **Cause:** the game's shader libraries are IoStore chunks of a container whose data the game encrypts (TOC flag 2), with the key that also encrypts the index of the pak beside it. `uepak.job` opened every container without a key (`io_tocs`), so `Toc.read` refused the library chunk. The shader split's reader of cooked packages already gave such a container that pak's key (`shader_split.py` `ue_legacy_jobs`, DRAGON BALL Sparking! ZERO); the library path did not.
+- **Fix:** `io_tocs` takes the game's `Keys`, and `job` opens an encrypted container with `container_key`'s key: the one that opens the pak beside it (`<name>.pak`, found in `main` as for any encrypted pak index), else the first key found. Without one, `Toc.read` refuses as before. Covered by `dm/tools/tests/test_uepak_iostore.py` (synthetic containers, no key).
+- **Found on:** DRAGON QUEST MONSTERS: The Withered World (`01000F1021FB0000`) 1.0.1 (Unreal Engine 5.6.1, mobile renderer): `pakchunk0-Switch.utoc` (52,405 chunks, Oodle) beside `pakchunk0-Switch.pak` (version 11, encrypted index, key found in `main` in about 2 s); its two libraries, 1,839 + 24,989 shaders, decode in 17 s on an Apple M5 Pro.
+
 ### A patch pak's deletion records stop the whole pak
 <!-- PEANUTS(upstream-candidate): version 11 patch pak deletion records. -->
 
@@ -641,6 +696,13 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Cause:** `uepak.py find_key` tried every 32-byte window of `main`'s read-only and data segments. The engine gets the key from a callback that copies a 32-byte array into its argument (`UE_REGISTER_ENCRYPTION_KEY`), and clang compiled the copy as two 16-byte constants loaded from separate places: `adrp`, `adrp`, `ldr q0`, `ldr q1`, `stp q0, q1, [x0]`, `ret`, so the key's halves are not side by side and no window holds it.
 - **Fix:** `find_key` first tries the keys the code builds that way (`code_keys`: each `stp qA, qB, [x0]` with both registers loaded by `ldr q` from an `adrp` page within the 8 instructions before it, a register written by anything else in between dropped), then the windows as before. The right key is the one that decrypts the index start to a short mount point, as for a window. Covered by `dm/tools/tests/test_uepak_key.py` (a synthetic `main` and pak, no game files).
 - **Found on:** [DRAGON QUEST III HD-2D Remake](../../dm/games/01003E601E324000/README.md) (Unreal Engine 4.27): 8 candidate pairs in `main`, the key found in about 2 s.
+
+### The split stops on a key from an Unreal pak read as another studio's blob
+
+- **Symptom:** a full split of an Unreal game stops with `[RED] key f99089ceda54d2d9: the control magic appears in the code area`, after `[RED] ... Biomutant-Switch_0_P.pak: 1 of its 4355 control sections paired with a code area`.
+- **Cause:** `scan_blob` offers a blob that no reader took to Big Ant's blob reader (`bigant_shaders`), and an Unreal pak reached it.
+- **Fix:** a blob that ends in a pak footer is not offered to that reader (`ue_pak_footer`). Test: `test_bigant_ue_pak.py`.
+- **Found on:** Biomutant (`01004BA017CD6000`).
 
 ### Unreal Engine 4.18 shaders inline in cooked packages
 
@@ -1601,6 +1663,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Found on:** Little Nightmares II (`010097100EDD6000`; its profile is not on `dev` yet) on the OnePlus 13R (Adreno 750, Qualcomm's system driver).
 
 <!-- PEANUTS: Luigi's Mansion 3 #283 -->
+### Shaders with 64-bit integers on a driver without shaderInt64 (Android)
+
+- **Symptom:** (Android, expected rather than seen) on a driver that reports `VkPhysicalDeviceFeatures.shaderInt64` = 0, a module that declares the `Int64` capability is not valid for the device: the driver may refuse it or the pipeline, and the draws or dispatches that use it are lost. The readiness rows count such modules as needing `feature.shaderInt64` (`dm/tools/library_caps.py`).
+- **Cause:** the translator reads and writes global memory through a physical storage buffer pointer made from the address's two 32-bit words: a `uvec2` with the low word as component 0, `OpBitcast` to a 64-bit unsigned integer, `OpConvertUToPtr` (`dmsh_xlate` `Instructions.cs`, the raw global load / store and the raw vector load paths). In the modules measured that 64-bit type is the only reason the module declares `Int64`: no 64-bit arithmetic, constants or atomics. Professor Layton and the New World of Steam: 5 of its 18,489 modules declare it, each for one such address.
+- **Fix:** general, in the replay at load time (`vka_spvpatch.c` `vka_spv_lower_addr64`, installed by `vka_shader.c` `vka_shader_addr64_hook` under the pool-reads hook, so every module made through `vkCreateShaderModule` passes it): each `OpConvertUToPtr` of such a bit-cast becomes an `OpBitcast` of the `uvec2` to the pointer type (same result id; SPIR-V allows a bit-cast between a pointer and an integer vector of the same width with SPV_KHR_physical_storage_buffer, which the translator declares, and it keeps component 0 in the low bits as the 64-bit cast did), and the 64-bit bit-casts, the 64-bit integer type, their names and decorations and the `Int64` capability are removed. Any other use of a 64-bit integer type or value (arithmetic, comparisons, constants, phis, parameters, composite or pointer types, a 64-bit switch selector, 64-bit atomics or images) leaves the whole module as it is, logged for the first few. Telling ids from literals follows the SPIR-V grammar: `vka_spv_operands.h`, made from Khronos' `spirv.core.grammar.json` by `dm/tools/spv_operands.py`; an opcode it does not know has every word taken as a possible id, so it can only refuse more. Only on a device without `shaderInt64`: a device with it gets the modules unchanged. `DM_VK_I64_ADDR_LOWER` (restart): `1` rewrites on any device (a test where the driver has the feature), `0` never.
+- **Check:** `t_android_spvpatch`: the grammar reader on hand-made instructions (memory operands, decorations, group member decorations, switch, extended instructions, image operands, an unknown opcode, words that do not fit); a compute shader in the translator's form rewritten (no `Int64` left, each pointer a bit-cast of the `uvec2`, `spirv-val` for Vulkan 1.1 and 1.3), and a 64-bit add, compare and constant refused; a module without `Int64` untouched. `DM_VK_I64_SPV_DIR` over the modules that declare `Int64` in the libraries built on the development PC: Professor Layton's 5 (two builds) all rewritten and valid, and 796 of 797 modules of another game's ten test builds (1,482 addresses), the one left a module that adds a 64-bit offset to the address and loads a 64-bit value. The grammar reader gave the same ids as `spirv-dis` on all 334,300 instructions of 90 of those modules.
+- **Open:** no phone run yet, on any driver, and no device Peanuts has seen so far reports `shaderInt64` = 0 (the Honor PNM-N49's readiness report has it at 1). The change is for a Vulkan driver that leaves the feature out, which the Vulkan spec allows; on a driver that reports the feature the rewrite stays off unless `DM_VK_I64_ADDR_LOWER=1`.
+
 ### Warp shuffles inside a quad read ended helper lanes on Turnip
 
 - **Symptom:** (Android, Turnip) thin dashed lines in red, green and blue along the edges of the scene's triangles, wherever the flashlight lights the room, on every Turnip build; they go when the flashlight is off. Luigi's Mansion 3 (#283).
@@ -2242,6 +2312,14 @@ Finding, keying and translating shaders (`dm/gfx/tools/shader_split.py`, `dmsh_b
 - **Cause:** `vka_shader.c` leaves `DMSH_VK_BF_NOSLOT` 32-element compute storage image arrays unbound as built because no fixed slot maps the array directly to a descriptor binding.
 - **Fix:** `vka_spv_cs_img_ubo` (`dm/gfx/vk_android/vka_spvpatch.c`) and `csimg_of` (`dm/gfx/vk_android/vka_shader.c`), controlled by `DM_VK_CS_IMG_UBO` (default `1`; `0` disables at restart, registered in `vka_ctl.c` and `peanuts-docs/reference/env_switches.tsv`), rewrite each resolved access chain into a scalar storage image variable bound via `DMSH_VK_KIND_IMG_UBO(reg, off)` with `DMSH_VK_BF_RW` set when passed to `OpImageWrite` or `OpImageTexelPointer`. Covered by unit tests in `dm/host/tests/t_android_spvpatch.c`.
 - **Found on:** NBA 2K26 (`0100CBF022E18000`, update 1.03, Visual Concepts engine).
+
+### Compute storage images stay unbound when the shader subtracts an aligned-down base (Android)
+
+- **Symptom:** (Android) the same black output as the entry above with `DM_VK_CS_IMG_UBO` on: players, benches and crowd drawn as black silhouettes in every arena. The start's log has no `compute UBO_PTR storage images: N shaders rewritten` line.
+- **Cause:** the rewrite resolves an index `(base + off) - sub` only when `c0_slot(sub)` is the handle's own `c0` word. The shaders subtract the base aligned down to 64 bytes, `c0[n] & 0xffffffc0`: an `OpBitwiseAnd` that `c0_slot` did not step through, so every such shader was refused and its storage image array stayed unbound (bound as null).
+- **Fix:** `c0_slot` (`dm/gfx/vk_android/vka_spvpatch.c`) steps through `x & mask` when the mask is a power-of-two alignment (`mask | (mask - 1)` is all ones): `aligned + ((base + off) - aligned)` reads `base + off`, the word the rewrite already reads. Another word aligned down, and a mask that is not an alignment, are still refused. `t_android_spvpatch` covers the three cases.
+- **Check:** NBA 2K26's 54 compute shaders with these arrays: 0 rewritten before, 54 after, all 54 pass `spirv-val`. On an AYN Thor (Adreno 740, Turnip 27.0.0-R2) the players are black before and lit after, with the rewrite's log line.
+- **Found on:** NBA 2K26 (`0100CBF022E18000`, update 1.03; GitHub issue #2581).
 <!-- PEANUTS end -->
 
 ### The models a files mod brings draw incompletely (Android)

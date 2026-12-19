@@ -4,8 +4,14 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
-#include "../nvn/dmsh_abi.h"
+#include "../nvn/nvn_push.h"
 #include "../nvn/dmsh_abi_vk.h"
+
+// The two otherwise mutually exclusive class bits identify an R64ui storage image.
+static inline int vka_r64_image(uint8_t dim) {
+    unsigned mask = DMSH_VK_DIM_UINT | DMSH_VK_DIM_SINT;
+    return (dim & mask) == mask;
+}
 
 #define VKA_NTEX (DMSH_SEPTEX_SLOT0 + DMSH_C2_SEP_SLOTS)   // texture slots of a stage: combined 0-127, separate 128-255 (nvn_obj.h NVN_SEPTEX_SLOT0)
 #define VKA_NSTAGE 8                                         // NVN stages: 0 vertex, 1 fragment, 2 geometry, 3 tess control, 4 tess evaluation, 5 compute, 6 task, 7 mesh (NVN2)
@@ -24,7 +30,7 @@ typedef struct { uint64_t addr, size; } vka_range;
 typedef struct {
     vka_range ubo[VKA_NSTAGE][16], ssbo[VKA_NSTAGE][16];
     uint64_t tex[VKA_NSTAGE][VKA_NTEX], samp[VKA_NSTAGE][128], img[VKA_NSTAGE][32];   // direct handles (vka_direct_handle)
-    uint8_t push[2][DMSH_PUSH_SIZE];   // NVN2 pushed constants: graphics, compute
+    nvn_push push;   // NVN2 pushed constants: graphics, compute
     int tex_base, samp_base;           // the bound pools' bases, for handles read from memory at replay (nvn_mtl.m ubo_tex_id)
     uint32_t base_instance;            // the draw's base instance (c0 + DMSH_C0_BASE_INSTANCE)
     uint32_t dispatch[3];              // the dispatch's group counts (c0 + DMSH_C0_DISPATCH, and with nvn2 also c0 + DMSH_C0_DISPATCH_NVN2)
@@ -61,19 +67,21 @@ typedef struct {
 typedef int (*vka_read_fn)(void *ctx, uint64_t addr, void *out, size_t n);
 
 #define VKA_WALK_REFUSE (-1)
+enum { VKA_USES_POOL = 1, VKA_USES_IMG_POOL = 2 };
 // An array of handles in a uniform buffer (TEX_UBO / SAMP_UBO, count > 1; BindlessToArray): element k is the handle at the array's base + 8k, as nvn_mtl.m fills it.
 // 1 (default) = so; 0 = every element from the base (the old walk; DM_VK_TEXU_ELEM=0, live, for A/B). Set by the replay (vka_draw.c walk_all)
 extern int vka_texu_elem;
 // Walks one stage's binding records (e->bind_count of them from b) for NVN stage nvn_stage. Writes at most max results to out and returns their count, or VKA_WALK_REFUSE with
 // *why set when the draw cannot run correctly. Storage buffers of global memory (SBUF, SBUF_UBO, UBO_PTR): with the library's ssbo_align (header; DMSH_VK_SSBO_ALIGN) they are
 // bound at their address rounded down to it, the range grown by the difference (the shader adds it back); with 0 (an older library) at the exact address, and one off the
-// device's dev_align refuses the draw. An UNKNOWN record refuses it too. *uses_pool is set when the shader reads set 1 (the texture or sampler pool)
+// device's dev_align refuses the draw. An UNKNOWN record refuses it too. *uses_pool (0 before) takes VKA_USES_POOL when the shader reads set 1 (the texture, sampler or image pool)
+// and VKA_USES_IMG_POOL beside it when it indexes the image table there
 int vka_walk(const vka_bstate *s, int nvn_stage, const dmsh_vk_entry *e, const dmsh_vk_bind *b, uint32_t ssbo_align, uint64_t dev_align, vka_read_fn rd, void *rd_ctx,
              vka_res *out, int max, int *uses_pool, char *why, size_t whyn);
-// Fills a driver segment as the GPU's driver would (nvn_mtl.m encode_args NVN_RB_DRV0 / DRV2 / PUSH): DMSH_DRV_SIZE bytes for banks 0 and 2, DMSH_PUSH_SIZE for the push bank.
+// Fills a driver segment as the GPU's driver would (nvn_mtl.m encode_args NVN_RB_DRV0 / DRV2 / PUSH): DMSH_DRV_SIZE bytes for banks 0 and 2, all blocks of the selected pipeline for the push bank.
 // pool: the shader reads the pools (c2 then holds the handles without the pools' bases, as the game wrote them)
 void vka_drv_fill(const vka_bstate *s, int nvn_stage, int bank, int pool, uint8_t *d);
-size_t vka_drv_size(int bank);
+size_t vka_drv_size(int st, int bank);
 // The handle the driver's c2 holds at byte off for a stage (nvn_mtl.m c2_handle), and a combined texture slot's handle (tex_slot_h: past slot 31 an image slot shares the word)
 uint64_t vka_c2_handle(const vka_bstate *s, int nvn_stage, unsigned off);
 uint64_t vka_tex_slot(const vka_bstate *s, int nvn_stage, unsigned reg);

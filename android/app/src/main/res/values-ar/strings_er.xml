@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ELDEN RING's own settings (EldenSettings) and the join screen's Docked button (CtrlScreen) -->
+<resources>
+    <string name="er_output">إخراج اللعبة</string>
+    <string name="er_scene">المشهد ثلاثي الأبعاد</string>
+    <string name="er_scene_dynamic">ديناميكي (إعداد اللعبة)</string>
+    <string name="er_default">افتراضي</string>
+    <string name="er_next_start">القيمة الأقل أخف على معالج الرسوميات. من التشغيل التالي.</string>
+    <string name="er_fps60">توقيت المحرك عند 60 إطارًا</string>
+    <string name="er_fps60_on">تتقدم اللعبة بمعدل 60 إطارًا في الثانية. من التشغيل التالي.</string>
+    <string name="er_fps60_off">تحتفظ اللعبة بحدها الخاص 30 أو 40 إطارًا.</string>
+    <string name="ctrl_dock">التبديل إلى Dock</string>
+    <string name="ctrl_dock_hint">طلبت اللعبة وحدات التحكم مرة أخرى: بعض الألعاب تقبل لاعبًا واحدًا فقط في الوضع المحمول. بدّل إلى Dock ثم اضغط OK.</string>
+</resources>

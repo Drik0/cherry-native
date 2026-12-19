@@ -45,6 +45,8 @@ static inline void vka_fp_leave(uint64_t was) { if (vka_fpcr_get() != was) vka_f
 // cannot show takes a new one, so the files of the old one are not read again. "-fp0" (2026-11-08): compiled with the host's FPCR; the files before it (no generation)
 // held pipelines compiled with the game's flush-to-zero FPCR
 #define VKA_PCACHE_GEN "-fp0"
+// Preserve the usual file across forced sysmem runs. The prewarm keys remain shared.
+static inline const char *vka_pcache_gen(int sysmem) { return sysmem ? "-sysmem" VKA_PCACHE_GEN : VKA_PCACHE_GEN; }
 // The default pipeline cache file in dir: vk_pipelines[-<driver tag>]<gen>.bin (gen "" = the name before generations). Returns snprintf's length
 static inline int vka_pcache_name(char *out, size_t n, const char *dir, const char *tag, const char *gen) {
     return snprintf(out, n, "%s/vk_pipelines%s%s%s.bin", dir, tag ? "-" : "", tag ? tag : "", gen ? gen : "");

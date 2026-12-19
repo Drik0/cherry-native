@@ -37,3 +37,23 @@ shader_note	ELDEN RING Tarnished Edition shaders
 depth_mode	zero
 # CSFlipper hardcodes a 40 fps spin-wait cap (30 fps handheld) while stepping by real elapsed time (Game.IsVFRMode = 1)
 fps_target	60
+
+# ---- Android (350, as the Banana Native fork's working bring-up has them) ----
+# the six cores a Switch 2 game may run on: the game sizes per-core tables from this mask
+core_mask	0x3f
+pad_layout	full
+# handheld renders at 1536x864 into a 1536x864 DLSS network and clamps SetInputSubrectangleSize to [lo, hi] from GetOptimalSettings (main+0x2bdedd0..0x2bdee04) without
+# resizing its G-buffer: with the optimal size alone hi is 768x432 and only the top-left quarter of the 3D frame shows (BananaNative PR #961)
+dlss_input_range	2 1
+# ---- Game options (350): the engine-wide performance switches Ocarina of Time's profile offers, off unless chosen, each measured there on the Thor (Turnip) ----
+option	DM_VK_OCCLUSION	Skip occlusion counts	Every hidden-object test reads as visible: nothing vanishes if Turnip's counts read 0, at the cost of drawing hidden objects	restart	value=0
+option	DM_VK_IMG_PARK	Reuse freed textures	An image let go waits 30 frames for the same texture again (Ocarina of Time: +1 to 2 fps)	restart value=30
+option	DM_QOS_MAP	Favor game threads	The game's main threads run ahead of its loading threads: steadier worst frames	restart
+option	DM_VK_REPLAY_HOT	Faster graphics recording	Uses faster fence lookups and descriptor tracking to record graphics commands	restart
+option	DM_VK_PUSH_DELTA	Partial descriptor updates	Writes only changed graphics descriptors when the pipeline layout stays the same	live
+option	DM_VK_RAWLOAD	Faster shader memory reads	Reuses the shader's last memory range lookup. The first launch builds updated pipelines	restart
+option	DM_VK_FIRST_EDGES_AFTER_UPLOAD	Defer texture edge checks	Checks the edges of newly uploaded compressed textures after their first copy	restart
+option	DM_MEM_KEEP_MB	Limit background read-ahead	Limits file-backed pool read-ahead to 8 MiB/s for steadier frame timing	restart value=8
+option	DM_VK_UNPLACE_ASYNC	Release memory pools in background	Returns freed graphics memory on a worker to reduce hitches	restart
+option	DM_VK_PSO_SLOTS	One background compile at a time	Pipelines compile one at a time while the game runs (Turnip lost the device with more)	restart
+option	DM_VK_RC_GPU	GPU occlusion culling	The GPU skips hidden draws itself, where the game uses conditional rendering	restart

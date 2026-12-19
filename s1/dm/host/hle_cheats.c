@@ -69,7 +69,7 @@
 
 // Limits of Atmosphère's own order (0x2000 dwords of program, 256 cheats per file): no shared cheat-site file and no
 // hand-made one can exhaust the arrays
-#define CHEAT_MAX 256          // cheats in one file
+#define CHEAT_MAX 1024         // cheats in one file
 #define INS_MAX  0x2000        // dwords of one cheat's program
 #define CHEAT_NAME_MAX 128           // characters of a [Name] / {Name} header
 #define OTHER_MAX 24           // another build's .txt files listed in the menu

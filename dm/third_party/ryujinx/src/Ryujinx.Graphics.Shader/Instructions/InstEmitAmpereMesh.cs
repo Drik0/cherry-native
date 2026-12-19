@@ -36,7 +36,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
         // The stage memories by the mode word (instruction bits 64..95), as nx2_lower numbers its windows:
         //   1 0x923 / 0x7800  the invocation's header word, address 0 (task and mesh): the workgroup's index
         //   2 0x923 / 0x3800  mesh: the task memory its task wrote (word 0 the mesh workgroup's index, records from 0x10)
-        //   3 0x927 / 0xb800  task: the task memory (+4 = the mesh workgroups to launch)
+        //   3 0x927 / 0xb800  task: the task memory (+4 = the mesh workgroups to launch); 0xb400, and 0x3400 for window 2, the same memory by half-words
         //   4 0x927 / 0xf800  mesh: the per-vertex planes (one 0x80-byte plane per output component, 32 vertices a chunk), then the per-primitive values
         //   5 0x927 / 0x8000  mesh: the primitive index bytes (4 + n t ..., n the vertices per primitive: MeshShaderInfo.PrimitiveVertices), 8-bit stores
         //   6 0x927 / 0x8800  mesh: the counts header (byte 3 = the primitive count), 8-bit stores
@@ -83,8 +83,12 @@ namespace Ryujinx.Graphics.Shader.Instructions
             int offset = x.Bits(40, 64);
 
             AStageWindow window = load
-                ? mode switch { 0x7800 => AStageWindow.Header, 0x3800 => AStageWindow.TaskMemoryRead, 0xb800 => AStageWindow.TaskMemoryReadBack, _ => AStageWindow.None }
-                : mode switch { 0xb800 => AStageWindow.TaskMemoryWrite, 0xf800 => AStageWindow.VertexPlanes, 0x8000 => AStageWindow.PrimitiveIndices, 0x8800 => AStageWindow.PrimitiveHeader, _ => AStageWindow.None };
+                ? mode switch { 0x7800 => AStageWindow.Header, 0x3800 or 0x3400 => AStageWindow.TaskMemoryRead, 0xb800 or 0xb400 => AStageWindow.TaskMemoryReadBack, _ => AStageWindow.None }
+                : mode switch { 0xb800 or 0xb400 => AStageWindow.TaskMemoryWrite, 0xf800 => AStageWindow.VertexPlanes, 0x8000 => AStageWindow.PrimitiveIndices, 0x8800 => AStageWindow.PrimitiveHeader, _ => AStageWindow.None };
+
+            // Bits 74..75 of the instruction are the access width (2: a word, 1: an unsigned half-word; Mesa NAK's OpIsberd / OpIsbewr): the task memory's 16-bit entries
+            // (Fast Fusion's tasks list their meshlets so). After nxnative's "Subword task and mesh payload accesses"
+            bool half = (mode & 0xc00) == 0x400;
 
             if (window == AStageWindow.None)
             {
@@ -103,6 +107,10 @@ namespace Ryujinx.Graphics.Shader.Instructions
             {
                 throw AFail(context, $"stage memory mode 0x{mode:x} in a {(mesh.IsTask ? "task" : "mesh")} program");
             }
+
+            // A half-word of a loaded payload word, at the address's bit 1
+            Operand Narrow(Operand word, Operand byteAddress) =>
+                half ? context.BitfieldExtractU32(word, context.ShiftLeft(context.BitwiseAnd(byteAddress, Const(2)), Const(3)), Const(16)) : word;
 
             Operand address = x.Ra == RegisterConsts.RegisterZeroIndex ? Const(offset) : context.IAdd(Register(x.Ra, RegisterType.Gpr), Const(offset));
 
@@ -133,14 +141,14 @@ namespace Ryujinx.Graphics.Shader.Instructions
 
                         if (x.Ra == RegisterConsts.RegisterZeroIndex && offset < 4)
                         {
-                            ASet(context, x, index);
+                            ASet(context, x, Narrow(index, address));
                             return;
                         }
 
                         mesh.DeclarePayload(context.ResourceManager.Properties);
                         Operand word = context.ShiftRightU32(context.BitwiseAnd(address, Const(mesh.PayloadWords * 4 - 1)), Const(2));
                         Operand loaded = context.Load(StorageKind.SharedMemory, mesh.PayloadMemoryId, word);
-                        ASet(context, x, x.Ra == RegisterConsts.RegisterZeroIndex ? loaded : context.ConditionalSelect(context.ICompareEqual(word, Const(0)), index, loaded));
+                        ASet(context, x, Narrow(x.Ra == RegisterConsts.RegisterZeroIndex ? loaded : context.ConditionalSelect(context.ICompareEqual(word, Const(0)), index, loaded), address));
                     }
 
                     return;
@@ -151,7 +159,7 @@ namespace Ryujinx.Graphics.Shader.Instructions
                     {
                         Operand word = context.ShiftRightU32(context.BitwiseAnd(address, Const(mesh.PayloadWords * 4 - 1)), Const(2));
                         Operand loaded = context.Load(StorageKind.SharedMemory, mesh.PayloadMemoryId, word);
-                        ASet(context, x, loaded);
+                        ASet(context, x, Narrow(loaded, address));
                     }
 
                     return;
@@ -162,6 +170,16 @@ namespace Ryujinx.Graphics.Shader.Instructions
             switch (window)
             {
                 case AStageWindow.TaskMemoryWrite:
+                    if (half)
+                    {
+                        // The other half of the word may be another invocation's entry: two atomics that touch only this half (a plain read, insert and write would lose it)
+                        Operand at = context.ShiftRightU32(context.BitwiseAnd(address, Const(mesh.PayloadWords * 4 - 1)), Const(2));
+                        Operand shift = context.ShiftLeft(context.BitwiseAnd(address, Const(2)), Const(3));
+                        context.AtomicAnd(StorageKind.SharedMemory, Const(mesh.PayloadMemoryId), at, context.BitwiseNot(context.ShiftLeft(Const(0xffff), shift)));
+                        context.AtomicOr(StorageKind.SharedMemory, Const(mesh.PayloadMemoryId), at, context.ShiftLeft(context.BitwiseAnd(value, Const(0xffff)), shift));
+                        break;
+                    }
+
                     context.Store(StorageKind.SharedMemory, mesh.PayloadMemoryId, context.ShiftRightU32(context.BitwiseAnd(address, Const(mesh.PayloadWords * 4 - 1)), Const(2)), value);
                     break;
 

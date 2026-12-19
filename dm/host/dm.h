@@ -170,12 +170,13 @@ enum { OBS_UE_MALLOC = 21,                                       // Unreal's FMa
        OBS_MTF_SIZE = 34,                                               // Mario Tennis Fever (nro0 1.1.1): its scenes' size just computed from the graphics scale (android/mtf_size.c)
        OBS_OOT_SHADOW = 35,                                             // Ocarina of Time (main v131072): the cascade fit's entry, the depth shadow in the register of the parameter bits 0-4 (android/oot_shadow.c)
        OBS_OOT_FOLIAGE = 36,                                            // Ocarina of Time (main v131072): the foliage update's loads of a LodSetting distance (field offset in the parameter bits; android/oot_foliage.c)
-       OBS_OOT_FOG = 37,                                                // Ocarina of Time (main v131072): the scene manager about to load its sky (register in the parameter bits 0-4), the fog pulled in to the draw distance (android/oot_fog.c)
+       // 37 was Ocarina of Time's fog at the draw-distance cut, removed with that setting: the packs' two gates stay (dm/games/0400486024DEC000/patches.py), harmless with no callback
        OBS_MTF_WIDE = 38,                                               // Mario Tennis Fever (nro0 1.1.1): the gameplay camera's aspect store at a layout apply (kind in the parameter bits 5 up; android/mtf_wide.c)
        OBS_MTF_SKIP = 39,                                               // Mario Tennis Fever (nro0 1.1.1): the frame function's loads of its draw flag (parameter 0 the frame's start, 1 the submit; android/mtf_speed.c)
        OBS_KIRBY_PREVIEW_BUFFER = 40,                                  // Kirby Air Riders 1.3.3: the movie worker chooses whether to recycle a decoder buffer or read its picture
        OBS_MTF_GLYPH = 41,                                              // Mario Tennis Fever (nro0 1.1.1): the glyph upload's store that marks the dirty-rect ring consumed (android/mtf_glyph.c). Upstream's number is 40, which packs of Kirby Air Riders made by this fork already carry
-       OBS_MAX = 42 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
+       OBS_MONOLITH_REGION = 42,                                       // Monolith's 60 GB allocator wrapper's size load (x0) (dm/tools/monolith_region.py, hle_svc.c): param = static call-site count (upstream nxnative's 29; ours were taken)
+       OBS_MAX = 43 };   // 28-30 are Pokopia's camera gates on its own branch (android/pkp_aspect.c)
 // A gate number's bits from 8 up are a parameter for its callback (OBS_REGION_GOT: the register that holds the address). Callbacks read the registers; a write to x0–x29 takes
 // effect when the gate returns (entry.S restores them from the frame), which OBS_STDALLOC_INIT and OBS_UE_REGION do
 void gate_obs_set(int id, void (*fn)(uint64_t *regs, int param));
@@ -209,6 +210,7 @@ void crash_watch_stalls(uint64_t (*frame)(void), int (*dump)(void));   // config
 int svc_thread_stall_dump(void);   // zero while the scheduler lock is busy
 void crash_watch_pregame_done(void);
 uint64_t crash_watch_progress_count(void);
+void crash_set_gpu_dump(void (*fn)(void));   // fatal signals and watchdogs. Only lock-free state and signal-safe output here.
 void crash_dump_now(const char *why);   // Dump state on demand (threads + graphics wait points), without exiting
 // Diagnostic switches: read once from environment variables when main starts (getenv takes the libc global environment lock, and on a hot path it would make all guest threads queue up)
 extern uint64_t g_t0_ns;   // Host start time (now_ns), used for relative times in the log
@@ -244,6 +246,7 @@ static inline int dm_guest_read_checked(uint64_t addr, void *dst, size_t len) {
 static inline int dm_guest_write_checked(uint64_t addr, const void *src, size_t len) {
     return dm_guest_copy_checked(addr, (void *)src, len, 1, &dm_guest_local);
 }
+void dm_guest_alias_range(uint64_t *base, size_t *cap);   // hle_svc.c: the run's alias region (its size can differ from the profile's mem_alias), 0 / 0 before it is reserved
 void dm_guest_heap_range(uint64_t *base, size_t *open_len);   // hle_svc.c: the guest heap's base and opened length (guest addresses), 0 / 0 when none
 int dm_guest_heap_read(uint64_t addr, void *out, size_t len);    // hle_svc.c: hole-free guest heap read for the cheat VM (under the memory lock); 0 = ok, 1 = a byte outside the opened span
 int dm_guest_heap_write(uint64_t addr, const void *src, size_t len);   // hle_svc.c: hole-free guest heap write (the dirty tracking sees it first)

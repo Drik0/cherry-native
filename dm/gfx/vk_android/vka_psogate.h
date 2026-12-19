@@ -40,6 +40,20 @@ static inline int vkpg_slots(uint64_t avail_mb, long maps, long maps_max, int ca
     return n < 1 ? 1 : n;
 }
 
+// Headless import can yield at the reserve, unlike a draw. Keep compilers with a history
+// of device loss or map exhaustion serial. Elsewhere, start cutting back at a quarter
+// of the map limit and stop before half, even when Android reports ample free RAM.
+static inline int vkpg_import_slots(int limit, uint64_t mb, int reserve, int maps, int max, int serial) {
+    if (limit <= 0 || !mb || (reserve > 0 && mb < (uint64_t)reserve) || maps < 0 || max <= 0 || maps >= max / 2) return 0;
+    if (serial) return 1;
+    return vkpg_slots(mb, maps, maps >= max / 4 ? max : 0, limit);
+}
+
+// What vkpg_slots is given during the boot hold with RAM saver on: half of MemAvailable's part over 3 GiB, so one compile at once up to there and one more for each GiB.
+// The count is taken before the compiles it lets in have grown: on a first start of Ocarina of Time (Turnip, 2026-12-10) five took 3 GB within seconds, where the plain
+// rule had counted 2.5 of them as its own
+static inline uint64_t vkpg_saver_avail(uint64_t avail_mb) { return avail_mb ? avail_mb / 2 + VKPG_MEM_PER_MB : 0; }
+
 // Whether a speculative compile (one no draw waits for: prewarm of earlier runs' keys, the optimizer's twin) may start at maps of max (the last count; max <= 0 or maps < 0:
 // not known, allowed). Their drivers' compilers leave maps behind that do not come back (Qualcomm's: #338, Adreno 830, Ocarina of Time: prewarm of compute shaders took the
 // process from 12,000 to 49,000 maps outside the guest block while the count never fell, 13,000 blocks of ~73 KB from the allocator's own mappings; Turnip's: one long

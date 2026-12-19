@@ -41,7 +41,7 @@
 #        uepak.py job <RomFS> <main NSO> <work dir> [<Mac host> <rewritten modules>]   the shader code archives of every pak, and an Oodle job of their Oodle-compressed shaders (LZ4 ones
 #                                                                       decoded at once); IoStore shader libraries (UE 5.6) decoded at once through the game's Oodle in the host (OodleHost)
 #        uepak.py finish <work dir> <out dir>                           after the host has run the job: the archives with every shader decoded
-import bisect, collections, ctypes, functools, hashlib, json, os, posixpath, re, struct, sys, time
+import bisect, collections, ctypes, errno, functools, hashlib, json, os, posixpath, re, struct, sys, time
 import shutil, tempfile
 from contextlib import ExitStack
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../../tools'))
@@ -258,7 +258,7 @@ class R:
         if n < 0: return self.raw(-2 * n).decode('utf-16-le')[:-1]
         return self.raw(n)[:-1].decode('utf-8', 'replace') if n else ''
 
-LEGACY = (4, 6, 7, 8, 9)   # legacy pak versions read (the per-file index); 11 has the encoded one. Version 8 (DRAGON BALL Z: KAKAROT, UE 4.2x) keeps version 4's index with the FPakEntry
+LEGACY = (4, 5, 6, 7, 8, 9)   # legacy pak versions read (the per-file index); 11 has the encoded one. Version 8 (DRAGON BALL Z: KAKAROT, UE 4.2x) keeps version 4's index with the FPakEntry
 #   compression method as an index (from 1) into the footer's method names, and version 11's footer: key GUID, encrypted flag, magic 0xcc from the end, five 32-byte names after the SHA-1
 LEGACY_METHODS = {1: 'Zlib', 2: 'Gzip', 3: 'LZ5', 4: 'Custom'}   # compression flags of a legacy pak (3: DRAGON QUEST XI S's engine, see the header)
 DELETED = -0x80000000   # v11 directory location for a path removed by the patch
@@ -292,7 +292,7 @@ def pak_version(f):
 def footer(f):
     """(encrypted index, index offset, index size, compression method names by number from 1, version); ValueError when the index does not lie inside the file"""
     back, ver = magic_back(f)
-    short = ver in (4, 6, 7)
+    short = ver < 8
     if ver not in (*LEGACY, 11): raise ValueError(f'pak version {ver}, only {", ".join(map(str, LEGACY))} and 11 are read')
     if short != (back == 0x2c) or (ver == 9) != (back == 0xcd): raise ValueError(f'a version {ver} pak footer with its magic {back:#x} bytes from the end, where that version has none')
     if short:
@@ -366,11 +366,6 @@ def frozen_index(b, methods, what='frozen index'):
             else: files[name] = entries[idx]
     return mount, files, deleted
 
-
-def read_range(f, off, n, what):
-    """n bytes of the file at off, after checking that they lie inside it: a size from a damaged pak would otherwise be allocated by f.read first (up to 2^64)"""
-    if off < 0 or n < 0 or off + n > f.seek(0, 2): raise ValueError(f'{what}: {n:#x} bytes at {off:#x} do not lie inside the file')
-    f.seek(off); return f.read(n)
 
 def code_keys(img, lo):
     """32-byte keys that main's code stores from two 16-byte literals: stp qA, qB, [x0] after ldr qA / qB, each from an adrp page plus its offset, within 8 instructions before it.
@@ -455,6 +450,10 @@ class Pak:
     def __init__(self, path, key=None):
         self.path, self.key = path, key; self.f = open(path, 'rb')
         enc, ioff, isz, self.methods, self.version = footer(self.f)
+        # Seeking to EOF on each block discards the reader's next bytes. On a streamed
+        # NUP extent seeking back into them starts the outer zstd frame from scratch.
+        self.length = self.f.seek(0, 2)
+        self.stage_on_rewind = False
         self.boundaries = [ioff]
         self.data_end = ioff
         self.deleted = set()
@@ -525,7 +524,20 @@ class Pak:
         if offset != len(self.enc): raise ValueError(f'{path}: unconsumed encoded pak entries')
     def read_at(self, off, n, enc):
         if enc and not self.key: raise ValueError(f'{self.path}: {n:#x} encrypted bytes at {off:#x} and no key was given')
-        b = read_range(self.f, off, (n + 15) & ~15 if enc else n, self.path)
+        size = (n + 15) & ~15 if enc else n
+        if off < 0 or n < 0 or off + size > self.length:
+            raise ValueError(f'{self.path}: {size:#x} bytes at {off:#x} do not lie inside the file')
+        # The first read after the index must rewind. Only a later backwards
+        # data read requires random access. Keep streaming if the file won't fit.
+        if self.stage_on_rewind and off < self.f.tell() <= self.data_end:
+            self.stage_on_rewind = False
+            if self.length <= shutil.disk_usage(os.environ.get('DM_TEMP') or tempfile.gettempdir()).free:
+                try: self.f.fileno()
+                except OSError as e:
+                    if e.errno != errno.ENOSPC: raise
+        self.f.seek(off)
+        b = self.f.read(size)
+        if len(b) != size: raise ValueError(f'{self.path}: short read at {off:#x}')
         return aes_decrypt(self.key, b)[:n] if enc else b
     def entry(self, path):
         e = self.files[path] if self.version in LEGACY else self._encoded_entry(path)[0]
@@ -926,7 +938,7 @@ def inline_in_containers(path):
     return any(t.export_bundles() for t in tocs) and not any(t.of_type(IO_SHADER_LIBRARY) for t in tocs)
 
 def inline_shaders(path, key=None, *, hidden=None):
-    """Whether a pak keeps its shaders inline in its cooked packages rather than in shader code archives: versions 4, 7 and 8 default to inline. Versions 6 and 9 also check for
+    """Whether a pak keeps its shaders inline in its cooked packages rather than in shader code archives: versions 4, 7 and 8 default to inline. Versions 5, 6 and 9 also check for
     shared archives, and version 9 needs cooked packages to count as inline. A version 11 pak whose directory index
     names no .ushaderbytecode and either cooked packages (.uexp; OCTOPATH TRAVELER II: bShareMaterialShaderCode off) or the global shader cache with the cooked packages in the containers beside the pak
     (inline_in_containers; Mario & Luigi: Brothership and Yoshi and the Mysterious Book: the same setting with IoStore on). FINAL FANTASY RESONANCE's pak names the global shader cache too, but its
@@ -936,7 +948,7 @@ def inline_shaders(path, key=None, *, hidden=None):
     with open(path, 'rb') as f:
         enc, _, _, _, ver = footer(f)
         if ver in (4, 7, 8): return True
-        if enc and not key: return ver == 6
+        if enc and not key: return ver in (5, 6)
     pak = Pak(path, key)
     with pak.f:
         names = pak.files
@@ -945,7 +957,7 @@ def inline_shaders(path, key=None, *, hidden=None):
                 names = [n for n in names if posixpath.normpath(pak.mount + n) not in hidden]
             hidden.update(posixpath.normpath(pak.mount + n) for n in pak.deleted)
         if any(n.lower().endswith('.ushaderbytecode') for n in names): return False
-        if ver == 6 or any(n.lower().endswith('.uexp') for n in names): return True
+        if ver in (5, 6) or any(n.lower().endswith('.uexp') for n in names): return True
         if ver == 9 or not pak.files: return None
         if any('GlobalShaderCache-' in n for n in names) and inline_in_containers(path): return True
         if len(names) < len(pak.files) and not io_shader_tocs(os.path.dirname(path)): return None

@@ -84,9 +84,10 @@ int main(void) {
     uint8_t *keep = malloc(10 * PG); memcpy(keep, g_lo + 20 * PG, 10 * PG);
     CHECK(mmap(g_lo + 20 * PG, 10 * PG, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == g_lo + 20 * PG, "placed stand-in");
     memcpy(g_lo + 20 * PG, keep, 10 * PG); free(keep);
-    vkfb_piece cut[4]; int nc = vkfb_cut(&tab, (uintptr_t)g_lo + 20 * PG, (uintptr_t)g_lo + 30 * PG, cut, 4);
-    CHECK(nc == 1 && cut[0].off == (uint64_t)off + 20 * PG && cut[0].hi - cut[0].lo == 10 * PG, "cut: %d", nc);
-    for (int i = 0; i < nc; i++) CHECK(vkfb_punch(fd, cut[i].off, cut[i].hi - cut[i].lo) == 0, "punch");
+    vkfb_piece cut; uintptr_t end;
+    int nc = vkfb_take(&tab, (uintptr_t)g_lo + 20 * PG, (uintptr_t)g_lo + 30 * PG, 0, &cut, &end);
+    CHECK(nc == 1 && cut.off == (uint64_t)off + 20 * PG && cut.hi - cut.lo == 10 * PG && end == cut.hi, "cut: %d", nc);
+    CHECK(vkfb_punch(fd, cut.off, cut.hi - cut.lo) == 0, "punch");
     CHECK(tab.n == 2 && tab.p[0].hi == (uintptr_t)g_lo + 20 * PG && tab.p[1].lo == (uintptr_t)g_lo + 30 * PG && tab.p[1].off == (uint64_t)off + 30 * PG, "two pieces left");
     CHECK(vkfb_tab_bytes(&tab) == (NP - 10) * PG, "pieces' bytes");
     disk = vkfb_disk(fd); CHECK(disk >= 21 * PG && disk <= disk1, "file blocks %lld after the punch (20 data pages + page 60; %lld before)", (long long)disk, (long long)disk1);
@@ -155,13 +156,32 @@ int main(void) {
         CHECK(g_lo[0] == 0x79 && g_lo[n - 1] == 0x93 && g_lo[PG] == 0, "publish staged bytes and zeros");
         CHECK(g_lo[5 * PG + 100] == 0xAB, "faulted CPU write retried on the returned mapping");
     }
+    {   // a fresh write: whole pages out of memory under a copy come back as zeros, the rest keeps its bytes
+        uint64_t next = 0; int fe = 0, f2 = vkfb_open(dir, &fe); int64_t off2 = f2 < 0 ? -1 : vkfb_alloc(f2, &next, 16 * PG);
+        uint8_t *w = off2 < 0 ? MAP_FAILED : vkfb_mmap(NULL, 16 * PG, MAP_SHARED, f2, (uint64_t)off2);
+        if (w == MAP_FAILED) return 1;
+        memset(w, 0x5c, 16 * PG);
+        vkfb_drop(f2, (uint64_t)off2, w, 0, 16 * PG);
+        unsigned char in[16]; int out = !mincore(w, 16 * PG, in); for (int i = 0; i < 16; i++) out &= !(in[i] & 1);
+        vkfb_piece pc = {(uintptr_t)w, (uintptr_t)w + 16 * PG, (uint64_t)off2};
+        size_t skipped = 0;
+        uint64_t f = vkfb_fresh(f2, &pc, (uintptr_t)w + PG + 100, 0, 8 * PG, &skipped);
+        if (out && f) {   // (a file system that keeps the pages or has no ZERO_RANGE: nothing to check)
+            CHECK(f == 7 * PG, "the whole pages of the copy: %llu", (unsigned long long)f);
+            CHECK(w[2 * PG] == 0 && w[9 * PG - 1] == 0, "unwritten");
+            CHECK(w[PG + 99] == 0x5c && w[2 * PG - 1] == 0x5c && w[9 * PG] == 0x5c && w[0] == 0x5c, "the rest kept");
+        }
+        CHECK(!vkfb_fresh(f2, &pc, (uintptr_t)w + PG, (uintptr_t)w + 2 * PG, 8 * PG, &skipped), "an overlapping copy is left alone");
+        munmap(w, 16 * PG); close(f2);
+    }
     // the table's cut: an edge, the middle, a cut over two pieces, the whole
     vkfb_tab u = {0}; vkfb_tab_add(&u, 0x10000, 0x20000, 0); vkfb_tab_add(&u, 0x30000, 0x40000, 0x100000);
-    vkfb_piece o[4];
-    CHECK(vkfb_cut(&u, 0x18000, 0x34000, o, 4) == 2 && o[0].lo == 0x18000 && o[0].off == 0x8000 && o[1].lo == 0x30000 && o[1].hi == 0x34000 && o[1].off == 0x100000, "cut over two pieces");
+    CHECK(vkfb_take(&u, 0x18000, 0x34000, 0, &cut, &end) == 1 && cut.lo == 0x18000 && cut.off == 0x8000, "first piece");
+    CHECK(vkfb_take(&u, 0x18000, 0x34000, 0, &cut, &end) == 1 && cut.lo == 0x30000 && cut.hi == 0x34000 && cut.off == 0x100000, "second piece");
     CHECK(u.n == 2 && u.p[0].hi == 0x18000 && u.p[1].lo == 0x34000 && u.p[1].off == 0x104000, "their rests");
-    CHECK(vkfb_cut(&u, 0x12000, 0x13000, o, 4) == 1 && u.n == 3 && u.p[1].lo == 0x13000 && u.p[1].off == 0x3000, "a middle cut splits: n %d", u.n);
-    CHECK(vkfb_cut(&u, 0, 0x100000, o, 4) == 3 && u.n == 0, "everything");
+    CHECK(vkfb_take(&u, 0x12000, 0x13000, 0, &cut, &end) == 1 && u.n == 3 && u.p[1].lo == 0x13000 && u.p[1].off == 0x3000, "a middle cut splits: n %d", u.n);
+    for (int i = 0; i < 3; i++) CHECK(vkfb_take(&u, 0, 0x100000, 0, &cut, &end) == 1, "take %d", i);
+    CHECK(!u.n && !vkfb_take(&u, 0, 0x100000, 0, &cut, &end), "everything");
     free(u.p); free(tab.p);
     munmap(g_lo, NP * PG);
     close(fd); if (pm >= 0) close(pm);

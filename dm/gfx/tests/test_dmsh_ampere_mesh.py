@@ -119,6 +119,30 @@ class Mesh(unittest.TestCase):
         # SPIR-V 1.4: the entry point lists every global variable
         self.assertEqual(set(ep[2 + (len(b'main') + 4) // 4:]), {v[1] for v in ops[OP_VARIABLE] if v[2] != 7})
 
+    # Fast Fusion's pairs: the task lists its meshlets as half-words (mode 0xb400), the mesh reads them back (0x3400), and the mesh's one per-primitive value is the
+    # primitive id (value code 133)
+    def test_task_halfword_store(self):
+        OP_ATOMIC_AND, OP_ATOMIC_OR = 240, 241
+        (_, ops), _ = self.translate(program(stage(STAGE_LOAD, HEADER, rd=0), stage(STAGE_STORE, 0xb400, ra=0, rb=0, imm=0x12), stage(STAGE_STORE, TASK_WRITE, rb=0, imm=4)),
+                                     stage='ts', local=[32, 1, 1], mesh=[0, 0, 64])
+        self.assertEqual((len(ops.get(OP_ATOMIC_AND, [])), len(ops.get(OP_ATOMIC_OR, []))), (1, 1))   # the word's other half may be another invocation's
+
+    def test_mesh_halfword_load(self):
+        OP_BITFIELD_U_EXTRACT = 203
+        (_, ops), _ = self.translate(program(stage(STAGE_LOAD, TASK_READ, rd=1), stage(STAGE_LOAD, 0x3400, rd=2, ra=1, imm=0x10), stage(STAGE_STORE, PLANES, rb=2), stage(STAGE_STORE, COUNTS, rb=1, imm=3)),
+                                     stage='ms', local=[32, 1, 1], mesh=[64, 32, 64, 0, 1, 2, 3])
+        self.assertEqual(len(ops.get(OP_BITFIELD_U_EXTRACT, [])), 1)
+
+    def test_mesh_primitive_id(self):
+        BUILTIN_PRIMITIVE_ID = 7
+        code = program(stage(STAGE_LOAD, HEADER, rd=1), stage(STAGE_STORE, PLANES, rb=1), stage(STAGE_STORE, PLANES, rb=1, imm=2 * 4 * 0x80), stage(STAGE_STORE, COUNTS, rb=1, imm=3))
+        for layout in ([64, 32, 64, 0, 1, 2, 3, -1, 133], [256, 256, 64, *range(4), *range(4, 60), -1, 133]):   # with the plane copy, and past its budget
+            (_, ops), res = self.translate(code, stage='ms', local=[32, 1, 1], mesh=layout)
+            ids = [dc[0] for dc in ops[OP_DECORATE] if dc[1:3] == [DEC_BUILTIN, BUILTIN_PRIMITIVE_ID]]
+            self.assertEqual(len(ids), 1)
+            self.assertIn([ids[0], DEC_PER_PRIMITIVE], ops[OP_DECORATE])
+            self.assertEqual((res['mesh']['primitive_locations'], res['mesh']['primitive_id']), ([], True))
+
     def test_mesh_without_payload(self):   # a mesh program run without a task reads only its index: no task payload declared
         (_, ops), _ = self.translate(program(stage(STAGE_LOAD, HEADER, rd=1), stage(STAGE_STORE, PLANES, rb=1), stage(STAGE_STORE, COUNTS, rb=RZ, imm=3)),
                                      stage='ms', local=[32, 1, 1], mesh=[32, 16, 128, 0, 1, 2, 3])

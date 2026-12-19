@@ -26,7 +26,7 @@ static pthread_mutex_t g_tmu = PTHREAD_MUTEX_INITIALIZER;
 static struct { unsigned sb_align; int ub_join, ub_shadows; } V = {.ub_shadows = 1};
 static uint64_t done;
 static unsigned differs;
-static int buffers, deny;
+static int buffers, deny, mip_moves;
 static uint64_t vka_done(void) { return done; }
 static unsigned vka_shader_lib_differs(void) { return differs; }
 #define VRED_ONCE(...) ((void)0)
@@ -123,7 +123,9 @@ int main(void) {
         bind_stage(VKA_R_GMEM_MAP);
         bind_stage(VKA_R_GMEM_LOG);
     }
+    mip_moves = 1;
     vka_tex_gw_commit(20);
+    assert(!mip_moves);   // A new submission cannot reuse the last one's mip snapshots.
     done = 20; gml_poll(); assert(seen(0xc000, 20));
 }
 '''

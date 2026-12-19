@@ -222,6 +222,47 @@ def vs_partners(prof, keys):
     return {v: sorted(p) for v, p in out.items()}
 
 
+def prior_layer(lib, version, game, game_in, run, partners):
+    """Recover entries from real layer builds, never from a sampled base library.
+    The 2904 change affected Maxwell two-part vertices only. 8843 adds a cache
+    lookup, with identical translation. Other transitions require new evidence."""
+    if version != '88438aab141a': return {}, ''
+    import vk_android_delta as delta
+    expected, paths = {}, []
+    pixels = {p for ps in partners.values() for p in ps}
+    for old in ('29046098b02d', 'ffef6249a256'):
+        d = lib / ('v-' + old)
+        try:
+            state = json.loads((d / STATE).read_bytes())
+            if not isinstance(state, dict) or state.get('game') != game_in: continue
+            manifest = delta.parse_manifest((d / delta.MANIFEST).read_text())
+            if (manifest['version'], manifest['game'], manifest['inputs']) != (old, game, state.get('layer')): continue
+            source = delta.Library(str(d / 'dmsh_vk.lib'))
+            try:
+                if (source.game, source.version, source.inputs, source.abi) != (game, old, state['layer'], delta.abi_digest()): continue
+            finally: source.close()
+            was = state['vs']
+            if not isinstance(was, dict) or any(not isinstance(ps, list) for ps in was.values()): continue
+            then = {p for ps in was.values() for p in ps}
+        except (OSError, ValueError, KeyError, TypeError): continue
+        hashes = manifest['hashes']
+        eligible = set()
+        for k, (ctl, code, stage) in run.items():
+            if hashes.get(k, '-') == '-': continue
+            # The key covers the instructions but omits NVN2 compute layout
+            # fields and, for some NVN games, masked or trailing control bytes.
+            if S.nvn2_ctl(ctl):
+                if stage == 'cs': continue
+            elif S.KEY_SKIP[1] or len(ctl) < 0x24 or S.ctl_len(ctl) != len(ctl): continue
+            elif old == 'ffef6249a256' and stage == 'vs' and len(code) >= 0x80 and int.from_bytes(code[0x30:0x34], 'little') & 0x3c1f == 1: continue
+            if partners.get(k) != was.get(k) or (k in pixels) != (k in then): continue
+            eligible.add(k)
+        for k in eligible:
+            if all(p in eligible for p in partners.get(k, ())): expected.setdefault(k, hashes[k])
+        if eligible: paths.append(str(d))
+    return expected, os.pathsep.join(paths)
+
+
 def carry_results(res, state, game_in, layer_in, partners):
     """The result files of the last run moved over to this run's profile inputs digest (layer_in), when only the layer's own request tables changed: the game's inputs are the
     state's (game_in), and the head's digest is the state's layer digest. A vertex shader whose paired pixel shaders among the layer's keys changed is removed (its padding
@@ -395,10 +436,12 @@ def main(argv=None):
     print('shader_layer setup: ' + ', '.join(f'{n} {t - (laps[i - 1][1] if i else T0):.2f} s' for i, (n, t) in enumerate(laps)) + '; the build\'s own start follows', flush=True)
     env = {'DM_GAME': game.id, 'DM_GAMES_DIR': str(profs), 'DM_GAMES_FIRST': '1', 'DMSH_VK_KEEP': '1', 'DMSH_VK_DELTA_FROM': '', 'DMSH_VK_REQUIRE_ALL': '', 'DMSH_VK_RESULTS': ''}   # (a failed shader is left out of the layer, not a stop for the others)
     env['DMSH_VK_LIVE'] = '1' if a.live else '0'
+    expected, sources = prior_layer(lib, version, game.id, game_in, run, partners)
+    if expected: env['DMSH_VK_DELTA_FROM'] = sources
     if a.xlate_batch > 0: env['DMSH_VK_BATCH'] = str(a.xlate_batch)   # (put back after the run, with the rest of env)
     clock = PhaseClock(clock=time.time); clock.t0 = T0   # (the run's start: argument parsing, the request list and the package are "setup")
     mem0 = clock.meminfo(); out0 = sys.stdout; sys.stdout = _Tee(out0, clock)
-    try: rc = run_build(str(pkg), str(lib), env, keys)
+    try: rc = run_build(str(pkg), str(lib), env, keys, expected)
     finally: sys.stdout = out0
     shutil.rmtree(work, ignore_errors=True)
     if rc == 0: write_built(root, keys, version)
@@ -418,14 +461,14 @@ def save_state(vdir, game_in, layer_in, partners):
     tmp = vdir / (STATE + '.tmp'); tmp.write_text(json.dumps({'game': game_in, 'layer': layer_in, 'vs': partners})); os.replace(tmp, vdir / STATE)
 
 
-def run_build(pkg, lib, env, order=None):
+def run_build(pkg, lib, env, order=None, expected=None):
     """vk_android_build.py in this process (the phone's app may not start programs: android/ONDEVICE.md, No subprocesses), as `python3 vk_android_build.py --target vulkan pkg lib` with env
     added to the environment; the environment and sys.argv are put back. Pass pick()'s order directly: the package and profile map are sorted and stamp the library."""
     tool = str(HERE / 'vk_android_build.py')
     saved = {k: os.environ.get(k) for k in env}; argv0 = sys.argv
     os.environ.update(env); sys.argv = [tool, '--target', 'vulkan', pkg, lib]
     try:
-        runpy.run_path(tool, run_name='__main__', init_globals={'VK_BUILD_ORDER': order}); return 0
+        runpy.run_path(tool, run_name='__main__', init_globals={'VK_BUILD_ORDER': order, 'PREPARE_HASHES': expected}); return 0
     except SystemExit as e:
         if e.code is None or e.code == 0: return 0
         if isinstance(e.code, int): return e.code

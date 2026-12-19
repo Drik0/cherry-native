@@ -66,6 +66,22 @@ static int validate(const uint32_t *w, size_t n, const char *tag) {
 }
 static int count_op(const uint32_t *w, size_t n, uint32_t op) { int k = 0; for (size_t i = 5; i < n; i += w[i] >> 16) { if (!(w[i] >> 16)) break; k += (w[i] & 0xffff) == op; } return k; }
 // Texture pool reads (vka_spv_pool_fb), glslangValidator -V --target-env vulkan1.1 of two pixel shaders that read the pool (set 1 binding 0) at an index from a storage buffer:
+// SPV_QUAD_FRAG  a pixel shader with two float OpGroupNonUniformShuffle of its input's x, one from lane ^ 1, one from lane ^ 2 (the quad's other column and other row)
+static const uint32_t SPV_QUAD_FRAG[] = {
+    0x07230203, 0x00010300, 0x00070000, 0x00000019, 0x00000000, 0x00020011, 0x00000001, 0x00020011, 0x0000003d, 0x00020011, 0x00000041, 0x0003000e,
+    0x00000000, 0x00000001, 0x0008000f, 0x00000004, 0x00000001, 0x6e69616d, 0x00000000, 0x00000002, 0x00000003, 0x00000004, 0x00030010, 0x00000001,
+    0x00000007, 0x00040047, 0x00000002, 0x0000001e, 0x00000000, 0x00040047, 0x00000003, 0x0000001e, 0x00000000, 0x00040047, 0x00000004, 0x0000000b,
+    0x00000029, 0x00030047, 0x00000004, 0x0000000e, 0x00020013, 0x00000005, 0x00030021, 0x00000006, 0x00000005, 0x00030016, 0x00000007, 0x00000020,
+    0x00040017, 0x00000008, 0x00000007, 0x00000004, 0x00040015, 0x00000009, 0x00000020, 0x00000000, 0x00040020, 0x0000000a, 0x00000001, 0x00000008,
+    0x00040020, 0x0000000b, 0x00000003, 0x00000008, 0x00040020, 0x0000000c, 0x00000001, 0x00000009, 0x0004003b, 0x0000000a, 0x00000002, 0x00000001,
+    0x0004003b, 0x0000000b, 0x00000003, 0x00000003, 0x0004003b, 0x0000000c, 0x00000004, 0x00000001, 0x0004002b, 0x00000009, 0x0000000d, 0x00000001,
+    0x0004002b, 0x00000009, 0x0000000e, 0x00000002, 0x0004002b, 0x00000009, 0x0000000f, 0x00000003, 0x00050036, 0x00000005, 0x00000001, 0x00000000,
+    0x00000006, 0x000200f8, 0x00000010, 0x0004003d, 0x00000008, 0x00000011, 0x00000002, 0x00050051, 0x00000007, 0x00000012, 0x00000011, 0x00000000,
+    0x0004003d, 0x00000009, 0x00000013, 0x00000004, 0x000500c6, 0x00000009, 0x00000014, 0x00000013, 0x0000000d, 0x000500c6, 0x00000009, 0x00000015,
+    0x00000013, 0x0000000e, 0x00060159, 0x00000007, 0x00000016, 0x0000000f, 0x00000012, 0x00000014, 0x00060159, 0x00000007, 0x00000017, 0x0000000f,
+    0x00000012, 0x00000015, 0x00070050, 0x00000008, 0x00000018, 0x00000016, 0x00000017, 0x00000012, 0x00000012, 0x0003003e, 0x00000003, 0x00000018,
+    0x000100fd, 0x00010038,
+};
 // SPV_PFB_FRAG  int t = int(rec.h[idx] & 0xFFFFFu); a = texture(sampler2D(pool[nonuniformEXT(t)], samp[0]), ...); a += the same ID with samp[1];
 //               for (i < idx) a += texture(sampler2D(pool[nonuniformEXT(t + i)], samp[0]), ...); c = idx > 3u ? a : a * 2.0   (3 reads)
 // SPV_PFB_DISCARD  one read of pool[t], then if (a.w < 0.5) discard   (a discard of its own: no early depth tests)
@@ -294,6 +310,101 @@ static const uint32_t FLOATIZE_CS[] = {   // glslang 16.6.0, vulkan1.1, of the G
     0x00000032, 0x0000002d, 0x00000002, 0x00070050, 0x0000002f, 0x00000033, 0x00000030, 0x00000031, 0x00000032, 0x0000002e, 0x0004007c, 0x00000010,
     0x00000034, 0x00000033, 0x000500c6, 0x00000010, 0x00000035, 0x00000029, 0x00000034, 0x00040063, 0x00000025, 0x00000026, 0x00000035, 0x000100fd,
     0x00010038};
+// PEANUTS begin: vka_spv_lower_addr64. A compute shader in the translator's form of a global memory read and write (spirv-as; SPIR-V 1.3, valid for Vulkan 1.1): two
+// words of a storage buffer -> uvec2 -> OpBitcast to a 64-bit integer -> OpConvertUToPtr to a PhysicalStorageBuffer uint pointer, a load and a store through it, the
+// 64-bit type and value named; and three modules it must refuse: the address added to itself in 64 bits (OpIAdd), compared (OpIEqual), a 64-bit constant
+static const uint32_t I64_PTR_COMP[181] = {
+    0x07230203, 0x00010300, 0x00070000, 0x0000001c, 0x00000000, 0x00020011, 0x00000001, 0x00020011, 0x000014e3, 0x00020011, 0x0000000b, 0x0009000a,
+    0x5f565053, 0x5f52484b, 0x73796870, 0x6c616369, 0x6f74735f, 0x65676172, 0x6675625f, 0x00726566, 0x0003000e, 0x000014e4, 0x00000001, 0x0005000f,
+    0x00000005, 0x00000001, 0x6e69616d, 0x00000000, 0x00060010, 0x00000001, 0x00000011, 0x00000001, 0x00000001, 0x00000001, 0x00040005, 0x00000002,
+    0x6e6f6c75, 0x00000067, 0x00040005, 0x00000003, 0x72646461, 0x00003436, 0x00040047, 0x00000004, 0x00000006, 0x00000004, 0x00030047, 0x00000005,
+    0x00000002, 0x00050048, 0x00000005, 0x00000000, 0x00000023, 0x00000000, 0x00040047, 0x00000006, 0x00000022, 0x00000000, 0x00040047, 0x00000006,
+    0x00000021, 0x00000000, 0x00020013, 0x00000007, 0x00030021, 0x00000008, 0x00000007, 0x00020014, 0x00000009, 0x00040015, 0x0000000a, 0x00000020,
+    0x00000000, 0x00040015, 0x00000002, 0x00000040, 0x00000000, 0x00040017, 0x0000000b, 0x0000000a, 0x00000002, 0x0003001d, 0x00000004, 0x0000000a,
+    0x0003001e, 0x00000005, 0x00000004, 0x00040020, 0x0000000c, 0x0000000c, 0x00000005, 0x00040020, 0x0000000d, 0x0000000c, 0x0000000a, 0x00040020,
+    0x0000000e, 0x000014e5, 0x0000000a, 0x0004003b, 0x0000000c, 0x00000006, 0x0000000c, 0x0004002b, 0x0000000a, 0x0000000f, 0x00000000, 0x0004002b,
+    0x0000000a, 0x00000010, 0x00000001, 0x0004002b, 0x0000000a, 0x00000011, 0x00000002, 0x00050036, 0x00000007, 0x00000001, 0x00000000, 0x00000008,
+    0x000200f8, 0x00000012, 0x00060041, 0x0000000d, 0x00000013, 0x00000006, 0x0000000f, 0x0000000f, 0x0004003d, 0x0000000a, 0x00000014, 0x00000013,
+    0x00060041, 0x0000000d, 0x00000015, 0x00000006, 0x0000000f, 0x00000010, 0x0004003d, 0x0000000a, 0x00000016, 0x00000015, 0x00050050, 0x0000000b,
+    0x00000017, 0x00000014, 0x00000016, 0x0004007c, 0x00000002, 0x00000003, 0x00000017, 0x00040078, 0x0000000e, 0x00000018, 0x00000003, 0x0006003d,
+    0x0000000a, 0x00000019, 0x00000018, 0x00000002, 0x00000004, 0x00060041, 0x0000000d, 0x0000001a, 0x00000006, 0x0000000f, 0x00000011, 0x0003003e,
+    0x0000001a, 0x00000019, 0x00040078, 0x0000000e, 0x0000001b, 0x00000003, 0x0005003e, 0x0000001b, 0x00000019, 0x00000002, 0x00000004, 0x000100fd,
+    0x00010038,
+};
+static const uint32_t I64_ADD_COMP[186] = {
+    0x07230203, 0x00010300, 0x00070000, 0x0000001d, 0x00000000, 0x00020011, 0x00000001, 0x00020011, 0x000014e3, 0x00020011, 0x0000000b, 0x0009000a,
+    0x5f565053, 0x5f52484b, 0x73796870, 0x6c616369, 0x6f74735f, 0x65676172, 0x6675625f, 0x00726566, 0x0003000e, 0x000014e4, 0x00000001, 0x0005000f,
+    0x00000005, 0x00000001, 0x6e69616d, 0x00000000, 0x00060010, 0x00000001, 0x00000011, 0x00000001, 0x00000001, 0x00000001, 0x00040005, 0x00000002,
+    0x6e6f6c75, 0x00000067, 0x00040005, 0x00000003, 0x72646461, 0x00003436, 0x00040047, 0x00000004, 0x00000006, 0x00000004, 0x00030047, 0x00000005,
+    0x00000002, 0x00050048, 0x00000005, 0x00000000, 0x00000023, 0x00000000, 0x00040047, 0x00000006, 0x00000022, 0x00000000, 0x00040047, 0x00000006,
+    0x00000021, 0x00000000, 0x00020013, 0x00000007, 0x00030021, 0x00000008, 0x00000007, 0x00020014, 0x00000009, 0x00040015, 0x0000000a, 0x00000020,
+    0x00000000, 0x00040015, 0x00000002, 0x00000040, 0x00000000, 0x00040017, 0x0000000b, 0x0000000a, 0x00000002, 0x0003001d, 0x00000004, 0x0000000a,
+    0x0003001e, 0x00000005, 0x00000004, 0x00040020, 0x0000000c, 0x0000000c, 0x00000005, 0x00040020, 0x0000000d, 0x0000000c, 0x0000000a, 0x00040020,
+    0x0000000e, 0x000014e5, 0x0000000a, 0x0004003b, 0x0000000c, 0x00000006, 0x0000000c, 0x0004002b, 0x0000000a, 0x0000000f, 0x00000000, 0x0004002b,
+    0x0000000a, 0x00000010, 0x00000001, 0x0004002b, 0x0000000a, 0x00000011, 0x00000002, 0x00050036, 0x00000007, 0x00000001, 0x00000000, 0x00000008,
+    0x000200f8, 0x00000012, 0x00060041, 0x0000000d, 0x00000013, 0x00000006, 0x0000000f, 0x0000000f, 0x0004003d, 0x0000000a, 0x00000014, 0x00000013,
+    0x00060041, 0x0000000d, 0x00000015, 0x00000006, 0x0000000f, 0x00000010, 0x0004003d, 0x0000000a, 0x00000016, 0x00000015, 0x00050050, 0x0000000b,
+    0x00000017, 0x00000014, 0x00000016, 0x0004007c, 0x00000002, 0x00000003, 0x00000017, 0x00050080, 0x00000002, 0x00000018, 0x00000003, 0x00000003,
+    0x00040078, 0x0000000e, 0x00000019, 0x00000018, 0x0006003d, 0x0000000a, 0x0000001a, 0x00000019, 0x00000002, 0x00000004, 0x00060041, 0x0000000d,
+    0x0000001b, 0x00000006, 0x0000000f, 0x00000011, 0x0003003e, 0x0000001b, 0x0000001a, 0x00040078, 0x0000000e, 0x0000001c, 0x00000003, 0x0005003e,
+    0x0000001c, 0x0000001a, 0x00000002, 0x00000004, 0x000100fd, 0x00010038,
+};
+static const uint32_t I64_CMP_COMP[186] = {
+    0x07230203, 0x00010300, 0x00070000, 0x0000001d, 0x00000000, 0x00020011, 0x00000001, 0x00020011, 0x000014e3, 0x00020011, 0x0000000b, 0x0009000a,
+    0x5f565053, 0x5f52484b, 0x73796870, 0x6c616369, 0x6f74735f, 0x65676172, 0x6675625f, 0x00726566, 0x0003000e, 0x000014e4, 0x00000001, 0x0005000f,
+    0x00000005, 0x00000001, 0x6e69616d, 0x00000000, 0x00060010, 0x00000001, 0x00000011, 0x00000001, 0x00000001, 0x00000001, 0x00040005, 0x00000002,
+    0x6e6f6c75, 0x00000067, 0x00040005, 0x00000003, 0x72646461, 0x00003436, 0x00040047, 0x00000004, 0x00000006, 0x00000004, 0x00030047, 0x00000005,
+    0x00000002, 0x00050048, 0x00000005, 0x00000000, 0x00000023, 0x00000000, 0x00040047, 0x00000006, 0x00000022, 0x00000000, 0x00040047, 0x00000006,
+    0x00000021, 0x00000000, 0x00020013, 0x00000007, 0x00030021, 0x00000008, 0x00000007, 0x00020014, 0x00000009, 0x00040015, 0x0000000a, 0x00000020,
+    0x00000000, 0x00040015, 0x00000002, 0x00000040, 0x00000000, 0x00040017, 0x0000000b, 0x0000000a, 0x00000002, 0x0003001d, 0x00000004, 0x0000000a,
+    0x0003001e, 0x00000005, 0x00000004, 0x00040020, 0x0000000c, 0x0000000c, 0x00000005, 0x00040020, 0x0000000d, 0x0000000c, 0x0000000a, 0x00040020,
+    0x0000000e, 0x000014e5, 0x0000000a, 0x0004003b, 0x0000000c, 0x00000006, 0x0000000c, 0x0004002b, 0x0000000a, 0x0000000f, 0x00000000, 0x0004002b,
+    0x0000000a, 0x00000010, 0x00000001, 0x0004002b, 0x0000000a, 0x00000011, 0x00000002, 0x00050036, 0x00000007, 0x00000001, 0x00000000, 0x00000008,
+    0x000200f8, 0x00000012, 0x00060041, 0x0000000d, 0x00000013, 0x00000006, 0x0000000f, 0x0000000f, 0x0004003d, 0x0000000a, 0x00000014, 0x00000013,
+    0x00060041, 0x0000000d, 0x00000015, 0x00000006, 0x0000000f, 0x00000010, 0x0004003d, 0x0000000a, 0x00000016, 0x00000015, 0x00050050, 0x0000000b,
+    0x00000017, 0x00000014, 0x00000016, 0x0004007c, 0x00000002, 0x00000003, 0x00000017, 0x000500aa, 0x00000009, 0x00000018, 0x00000003, 0x00000003,
+    0x00040078, 0x0000000e, 0x00000019, 0x00000003, 0x0006003d, 0x0000000a, 0x0000001a, 0x00000019, 0x00000002, 0x00000004, 0x00060041, 0x0000000d,
+    0x0000001b, 0x00000006, 0x0000000f, 0x00000011, 0x0003003e, 0x0000001b, 0x0000001a, 0x00040078, 0x0000000e, 0x0000001c, 0x00000003, 0x0005003e,
+    0x0000001c, 0x0000001a, 0x00000002, 0x00000004, 0x000100fd, 0x00010038,
+};
+static const uint32_t I64_CONST_COMP[186] = {
+    0x07230203, 0x00010300, 0x00070000, 0x0000001d, 0x00000000, 0x00020011, 0x00000001, 0x00020011, 0x000014e3, 0x00020011, 0x0000000b, 0x0009000a,
+    0x5f565053, 0x5f52484b, 0x73796870, 0x6c616369, 0x6f74735f, 0x65676172, 0x6675625f, 0x00726566, 0x0003000e, 0x000014e4, 0x00000001, 0x0005000f,
+    0x00000005, 0x00000001, 0x6e69616d, 0x00000000, 0x00060010, 0x00000001, 0x00000011, 0x00000001, 0x00000001, 0x00000001, 0x00040005, 0x00000002,
+    0x6e6f6c75, 0x00000067, 0x00040005, 0x00000003, 0x72646461, 0x00003436, 0x00040047, 0x00000004, 0x00000006, 0x00000004, 0x00030047, 0x00000005,
+    0x00000002, 0x00050048, 0x00000005, 0x00000000, 0x00000023, 0x00000000, 0x00040047, 0x00000006, 0x00000022, 0x00000000, 0x00040047, 0x00000006,
+    0x00000021, 0x00000000, 0x00020013, 0x00000007, 0x00030021, 0x00000008, 0x00000007, 0x00020014, 0x00000009, 0x00040015, 0x0000000a, 0x00000020,
+    0x00000000, 0x00040015, 0x00000002, 0x00000040, 0x00000000, 0x00040017, 0x0000000b, 0x0000000a, 0x00000002, 0x0003001d, 0x00000004, 0x0000000a,
+    0x0003001e, 0x00000005, 0x00000004, 0x00040020, 0x0000000c, 0x0000000c, 0x00000005, 0x00040020, 0x0000000d, 0x0000000c, 0x0000000a, 0x00040020,
+    0x0000000e, 0x000014e5, 0x0000000a, 0x0004003b, 0x0000000c, 0x00000006, 0x0000000c, 0x0004002b, 0x0000000a, 0x0000000f, 0x00000000, 0x0004002b,
+    0x0000000a, 0x00000010, 0x00000001, 0x0004002b, 0x0000000a, 0x00000011, 0x00000002, 0x0005002b, 0x00000002, 0x00000012, 0x00000010, 0x00000000,
+    0x00050036, 0x00000007, 0x00000001, 0x00000000, 0x00000008, 0x000200f8, 0x00000013, 0x00060041, 0x0000000d, 0x00000014, 0x00000006, 0x0000000f,
+    0x0000000f, 0x0004003d, 0x0000000a, 0x00000015, 0x00000014, 0x00060041, 0x0000000d, 0x00000016, 0x00000006, 0x0000000f, 0x00000010, 0x0004003d,
+    0x0000000a, 0x00000017, 0x00000016, 0x00050050, 0x0000000b, 0x00000018, 0x00000015, 0x00000017, 0x0004007c, 0x00000002, 0x00000003, 0x00000018,
+    0x00040078, 0x0000000e, 0x00000019, 0x00000003, 0x0006003d, 0x0000000a, 0x0000001a, 0x00000019, 0x00000002, 0x00000004, 0x00060041, 0x0000000d,
+    0x0000001b, 0x00000006, 0x0000000f, 0x00000011, 0x0003003e, 0x0000001b, 0x0000001a, 0x00040078, 0x0000000e, 0x0000001c, 0x00000003, 0x0005003e,
+    0x0000001c, 0x0000001a, 0x00000002, 0x00000004, 0x000100fd, 0x00010038,
+};
+static int validate_env(const uint32_t *w, size_t n, const char *tag, const char *env) {
+    char path[256]; snprintf(path, sizeof path, "/tmp/t_spvpatch_i64_%d.spv", (int)getpid());
+    FILE *f = fopen(path, "wb"); if (!f) return 0; fwrite(w, 4, n, f); fclose(f);
+    char cmd[400]; snprintf(cmd, sizeof cmd, "spirv-val --target-env %s %s", env, path);
+    int r = system(cmd); remove(path);
+    if (r) printf("  spirv-val (%s) failed on %s\n", env, tag);
+    return r == 0;
+}
+static int has_int64(const uint32_t *w, size_t n) {   // the Int64 capability or a 64-bit integer type
+    for (size_t i = 5; i < n && (w[i] >> 16); i += w[i] >> 16) { uint32_t op = w[i] & 0xffff; if ((op == 17 && w[i + 1] == 11) || (op == 21 && w[i + 2] == 64)) return 1; }
+    return 0;
+}
+static int ids_are(const uint32_t *in, size_t len, int want_ok, size_t want_res, const uint32_t *want, size_t nwant) {
+    uint32_t pos[64]; size_t np, res, rt;
+    int ok = vka_spv_ids(in, len, pos, &np, &res, &rt);
+    if (ok != want_ok || res != want_res || np != nwant) return 0;
+    for (size_t k = 0; k < np; k++) if (pos[k] != want[k]) return 0;
+    return 1;
+}
+// PEANUTS end
 static int float_images(const uint32_t *w, size_t n) {   // OpTypeImage of a 32-bit float sampled type, unknown format
     uint32_t f32 = 0; int k = 0;
     for (size_t i = 5; i < n && (w[i] >> 16); i += w[i] >> 16) { uint32_t op = w[i] & 0xffff; if (op == 22 && w[i + 2] == 32) f32 = w[i + 1]; if (op == 25 && w[i + 2] == f32 && w[i + 8] == 0) k++; }
@@ -364,6 +475,95 @@ int main(void) {
         }
         free(b); free(c);
         CHECK(!vka_spv_vin_retype(SPV_TRI_VERT, n, 1, 2u << VKA_VIN_CVT, &on, err, sizeof err), "a converted location that is not retyped is refused");
+    }
+    {   // Compacted id %3 on a retyped Input must not clash with pure-literal operands (OpCompositeExtract index 3, OpVectorShuffle 3, OpSwitch case 3)
+        static const uint32_t lit_vs[] = {
+            0x07230203u, 0x00010300u, 0u, 17u, 0u,
+            2u << 16 | 17u, 1u,                                       // OpCapability Shader
+            3u << 16 | 14u, 0u, 1u,                                   // OpMemoryModel Logical GLSL450
+            6u << 16 | 15u, 0u, 1u, 0x6e69616du, 0u, 3u,              // OpEntryPoint Vertex %1 "main" %3
+            4u << 16 | 71u, 3u, 30u, 0u,                              // OpDecorate %3 Location 0
+            2u << 16 | 19u, 2u,                                       // %2 = OpTypeVoid
+            3u << 16 | 33u, 4u, 2u,                                   // %4 = OpTypeFunction %2
+            3u << 16 | 22u, 5u, 32u,                                  // %5 = OpTypeFloat 32
+            4u << 16 | 23u, 6u, 5u, 4u,                               // %6 = OpTypeVector %5 4
+            4u << 16 | 32u, 7u, 1u, 6u,                               // %7 = OpTypePointer Input %6
+            4u << 16 | 21u, 8u, 32u, 0u,                              // %8 = OpTypeInt 32 0
+            4u << 16 | 59u, 7u, 3u, 1u,                               // %3 = OpVariable %7 Input
+            5u << 16 | 54u, 2u, 1u, 0u, 4u,                           // OpFunction %2 %1 None %4
+            2u << 16 | 248u, 9u,                                      // %9 = OpLabel
+            4u << 16 | 61u, 6u, 10u, 3u,                              // %10 = OpLoad %6 %3
+            5u << 16 | 81u, 5u, 11u, 10u, 3u,                         // %11 = OpCompositeExtract %5 %10 3
+            9u << 16 | 79u, 6u, 12u, 10u, 10u, 3u, 2u, 1u, 0u,        // %12 = OpVectorShuffle %6 %10 %10 3 2 1 0
+            4u << 16 | 124u, 8u, 13u, 11u,                            // %13 = OpBitcast %8 %11
+            3u << 16 | 247u, 15u, 0u,                                 // OpSelectionMerge %15 None
+            7u << 16 | 251u, 13u, 15u, 3u, 14u, 5u, 16u,              // OpSwitch %13 %15 3 %14 5 %16
+            2u << 16 | 248u, 14u, 2u << 16 | 249u, 15u,               // %14 = OpLabel; OpBranch %15
+            2u << 16 | 248u, 16u, 2u << 16 | 249u, 15u,               // %16 = OpLabel; OpBranch %15
+            2u << 16 | 248u, 15u, 1u << 16 | 253u, 1u << 16 | 56u,    // %15 = OpLabel; OpReturn; OpFunctionEnd
+        };
+        uint32_t *lv = vka_spv_vin_retype(lit_vs, sizeof lit_vs / 4, 1, 0, &on, err, sizeof err);
+        CHECK(lv, "retyped input id 3 with literal operands refused: %s", err);
+        if (lv) {
+            if (val) CHECK(validate(lv, on, "vin retype literal operands"), "valid SPIR-V");
+            free(lv);
+        }
+        // 64-bit OpSwitch case literals span two words (low and high); place %3 in case-1 high word (k=4) and case-2 low word (k=6),
+        // both of which a 1-word layout treats as target label IDs, so spv_switch_words() returning 1 fails this case.
+        static const uint32_t lit64_vs[] = {
+            0x07230203u, 0x00010300u, 0u, 18u, 0u,
+            2u << 16 | 17u, 1u, 2u << 16 | 17u, 11u,                  // OpCapability Shader, Int64
+            3u << 16 | 14u, 0u, 1u,                                   // OpMemoryModel Logical GLSL450
+            6u << 16 | 15u, 0u, 1u, 0x6e69616du, 0u, 3u,              // OpEntryPoint Vertex %1 "main" %3
+            4u << 16 | 71u, 3u, 30u, 0u,                              // OpDecorate %3 Location 0
+            2u << 16 | 19u, 2u, 3u << 16 | 33u, 4u, 2u,               // %2 = void, %4 = fn()
+            3u << 16 | 22u, 5u, 32u, 4u << 16 | 23u, 6u, 5u, 4u,      // %5 = f32, %6 = vec4
+            4u << 16 | 32u, 7u, 1u, 6u,                               // %7 = ptr Input vec4
+            4u << 16 | 21u, 8u, 32u, 0u, 4u << 16 | 21u, 9u, 64u, 0u, // %8 = u32, %9 = u64
+            4u << 16 | 59u, 7u, 3u, 1u,                               // %3 = OpVariable %7 Input
+            5u << 16 | 54u, 2u, 1u, 0u, 4u, 2u << 16 | 248u, 10u,     // OpFunction, %10 = OpLabel
+            4u << 16 | 61u, 6u, 11u, 3u,                              // %11 = OpLoad %6 %3
+            5u << 16 | 81u, 5u, 12u, 11u, 3u,                         // %12 = OpCompositeExtract %5 %11 3
+            4u << 16 | 124u, 8u, 13u, 12u,                            // %13 = OpBitcast %8 %12
+            4u << 16 | 113u, 9u, 14u, 13u,                            // %14 = OpUConvert %9 %13
+            3u << 16 | 247u, 16u, 0u,                                 // OpSelectionMerge %16 None
+            9u << 16 | 251u, 14u, 16u, 1u, 3u, 15u, 3u, 0u, 17u,      // OpSwitch %14 %16 ((3ULL<<32)|1ULL) %15 3ULL %17
+            2u << 16 | 248u, 15u, 2u << 16 | 249u, 16u,
+            2u << 16 | 248u, 17u, 2u << 16 | 249u, 16u,
+            2u << 16 | 248u, 16u, 1u << 16 | 253u, 1u << 16 | 56u,
+        };
+        uint32_t *lv64 = vka_spv_vin_retype(lit64_vs, sizeof lit64_vs / 4, 1, 0, &on, err, sizeof err);
+        CHECK(lv64, "retyped input id 3 with 64-bit OpSwitch literals refused: %s", err);
+        if (lv64) {
+            if (val) CHECK(validate(lv64, on, "vin retype 64-bit OpSwitch literals"), "valid SPIR-V");
+            free(lv64);
+        }
+        // Converse 64-bit OpSwitch check: retyped id %3 at case-1 target label slot (k=5, which a 1-word layout skips as a literal) must still be refused
+        uint32_t bad64_vs[sizeof lit64_vs / 4];
+        memcpy(bad64_vs, lit64_vs, sizeof lit64_vs);
+        size_t sw_i = 0;
+        for (size_t k = 5; k < sizeof bad64_vs / 4; k += bad64_vs[k] >> 16)
+            if (bad64_vs[k] == (9u << 16 | 251u)) { sw_i = k; break; }
+        CHECK(sw_i != 0, "64-bit OpSwitch found in fixture");
+        if (sw_i) {
+            bad64_vs[sw_i + 4] = 0u;   // case-1 high literal != 3
+            bad64_vs[sw_i + 5] = 3u;   // case-1 target label = retyped id %3 (k=5)
+            bad64_vs[sw_i + 6] = 2u;   // case-2 low literal != 3
+            err[0] = 0;
+            CHECK(!vka_spv_vin_retype(bad64_vs, sizeof bad64_vs / 4, 1, 0, &on, err, sizeof err) && err[0], "64-bit OpSwitch target label using retyped id 3 is refused");
+        }
+        // Real non-load use of retyped id %3 (OpCopyObject %7 %14 %3) must still be refused
+        static const uint32_t bad_vs[] = {
+            0x07230203u, 0x00010300u, 0u, 12u, 0u,
+            2u << 16 | 17u, 1u, 3u << 16 | 14u, 0u, 1u, 6u << 16 | 15u, 0u, 1u, 0x6e69616du, 0u, 3u,
+            4u << 16 | 71u, 3u, 30u, 0u, 2u << 16 | 19u, 2u, 3u << 16 | 33u, 4u, 2u,
+            3u << 16 | 22u, 5u, 32u, 4u << 16 | 23u, 6u, 5u, 4u, 4u << 16 | 32u, 7u, 1u, 6u,
+            4u << 16 | 59u, 7u, 3u, 1u, 5u << 16 | 54u, 2u, 1u, 0u, 4u, 2u << 16 | 248u, 8u,
+            4u << 16 | 83u, 7u, 9u, 3u,                               // %9 = OpCopyObject %7 %3
+            1u << 16 | 253u, 1u << 16 | 56u,
+        };
+        err[0] = 0;
+        CHECK(!vka_spv_vin_retype(bad_vs, sizeof bad_vs / 4, 1, 0, &on, err, sizeof err) && err[0], "unexpected OpCopyObject use of retyped id 3 is still refused");
     }
     {   // vka_spv_subgroup_rows: a module decorating BuiltIn SubgroupId (40) or NumSubgroups (38) addresses whole subgroups; SubgroupLocalInvocationId (41) alone does not
         uint32_t m[] = {0x07230203, 0x00010300, 0, 8, 0, 2u << 16 | 17, 1, 4u << 16 | 71, 5, 11, 41, 4u << 16 | 71, 6, 11, 40};   // OpCapability Shader; OpDecorate %5/%6 BuiltIn
@@ -442,6 +642,28 @@ int main(void) {
         }
         if (d) closedir(d);
         printf("t_android_spvpatch: %d modules rewritten, %d refused in %s\n", done, refused, dir);
+    }
+    {   // one-lane fragment: SubgroupLocalInvocationId uses FragCoord quad lane and float OpGroupNonUniformShuffle uses OpDPdxFine/OpDPdyFine (no Subgroup ops left)
+        size_t sn = 0; int ch = 0; uint32_t *sg = vka_spv_subgroup_single(SPV_QUAD_FRAG, sizeof SPV_QUAD_FRAG / 4, &sn, &ch, err, sizeof err);
+        CHECK(sg && ch, "one-lane fragment rewrite made (%s)", err);
+        if (sg) {
+            CHECK(count_op(sg, sn, 345) == 0, "no OpGroupNonUniformShuffle left (%d)", count_op(sg, sn, 345));
+            // fine derivatives: a coarse one (OpDPdx / OpDPdy, the driver's choice) is the same for the whole quad and gives one row the wrong neighbour
+            // each quad read moves two 16-bit halves; each half takes the other column (dx), the other row (dy) and the other row's other column (dy of the first)
+            CHECK(count_op(sg, sn, 210) == 4, "OpDPdxFine: one per half of each float shuffle (%d)", count_op(sg, sn, 210));
+            CHECK(count_op(sg, sn, 211) == 8, "OpDPdyFine: two per half of each float shuffle (%d)", count_op(sg, sn, 211));
+            CHECK(count_op(sg, sn, 207) == 0 && count_op(sg, sn, 208) == 0, "no coarse-or-unspecified OpDPdx / OpDPdy (%d, %d)", count_op(sg, sn, 207), count_op(sg, sn, 208));
+            int has_dc = 0;
+            for (size_t i = 5; i < sn; i += sg[i] >> 16) if ((sg[i] & 0xffff) == 17 && sg[i + 1] == 51) has_dc = 1;
+            CHECK(has_dc, "OpCapability DerivativeControl declared");
+            CHECK(count_op(sg, sn, 109) >= 2, "OpConvertFToU emitted for FragCoord quad lane (%d)", count_op(sg, sn, 109));
+            int has_fc = 0;
+            for (size_t i = 5; i < sn; i += sg[i] >> 16)
+                if ((sg[i] & 0xffff) == 71 && (sg[i] >> 16) >= 4 && sg[i + 2] == 11 && sg[i + 3] == 15) has_fc = 1;
+            CHECK(has_fc, "BuiltIn FragCoord declared");
+            if (val) CHECK(validate(sg, sn, "one-lane frag quad"), "one-lane frag quad module valid");
+            free(sg);
+        }
     }
     const char *gs = getenv("DM_VK_GS_SPV");
     if (gs) {
@@ -808,6 +1030,45 @@ int main(void) {
             if (val) CHECK(validate(lg, ln, "gs link reuse input"), "gs link reused input valid");
             free(lg);
         }
+        // Multi-target GMEM helper with one c0 check (binding 0, untouched) and one non-c0 CBUF check (binding 1, bypassed) -> SBUF_UBO (binding 2) / GMEM_MAP (binding 3)
+        static const uint32_t CS_GMEM_BYPASS[296] = {
+            0x07230203, 0x00010600, 0x00070000, 0x00000032, 0x00000000, 0x00020011, 0x00000001, 0x0003000e, 0x00000000, 0x00000001, 0x0009000f, 0x00000005,
+            0x00000001, 0x6e69616d, 0x00000000, 0x00000002, 0x00000003, 0x00000004, 0x00000005, 0x00060010, 0x00000001, 0x00000011, 0x00000001, 0x00000001,
+            0x00000001, 0x00040047, 0x00000006, 0x00000006, 0x00000010, 0x00050048, 0x00000007, 0x00000000, 0x00000023, 0x00000000, 0x00030047, 0x00000007,
+            0x00000002, 0x00040047, 0x00000008, 0x00000006, 0x00000004, 0x00050048, 0x00000009, 0x00000000, 0x00000023, 0x00000000, 0x00030047, 0x00000009,
+            0x00000002, 0x00040047, 0x00000002, 0x00000022, 0x00000000, 0x00040047, 0x00000002, 0x00000021, 0x00000000, 0x00040047, 0x00000003, 0x00000022,
+            0x00000000, 0x00040047, 0x00000003, 0x00000021, 0x00000001, 0x00040047, 0x00000004, 0x00000022, 0x00000000, 0x00040047, 0x00000004, 0x00000021,
+            0x00000002, 0x00040047, 0x00000005, 0x00000022, 0x00000000, 0x00040047, 0x00000005, 0x00000021, 0x00000003, 0x00020013, 0x0000000a, 0x00030021,
+            0x0000000b, 0x0000000a, 0x00020014, 0x0000000c, 0x00040015, 0x0000000d, 0x00000020, 0x00000000, 0x00040015, 0x0000000e, 0x00000020, 0x00000001,
+            0x00030016, 0x0000000f, 0x00000020, 0x00040017, 0x00000010, 0x0000000f, 0x00000004, 0x0004002b, 0x0000000d, 0x00000011, 0x00000004, 0x0004002b,
+            0x0000000e, 0x00000012, 0x00000000, 0x0004002b, 0x0000000d, 0x00000013, 0x00000000, 0x0004001c, 0x00000006, 0x00000010, 0x00000011, 0x0003001e,
+            0x00000007, 0x00000006, 0x00040020, 0x00000014, 0x00000002, 0x00000007, 0x00040020, 0x00000015, 0x00000002, 0x0000000f, 0x0003001d, 0x00000008,
+            0x0000000d, 0x0003001e, 0x00000009, 0x00000008, 0x00040020, 0x00000016, 0x0000000c, 0x00000009, 0x00040020, 0x00000017, 0x0000000c, 0x0000000d,
+            0x00030021, 0x00000018, 0x0000000d, 0x0004003b, 0x00000014, 0x00000002, 0x00000002, 0x0004003b, 0x00000014, 0x00000003, 0x00000002, 0x0004003b,
+            0x00000016, 0x00000004, 0x0000000c, 0x0004003b, 0x00000016, 0x00000005, 0x0000000c, 0x00050036, 0x0000000d, 0x00000019, 0x00000000, 0x00000018,
+            0x000200f8, 0x0000001a, 0x00060041, 0x00000017, 0x0000001b, 0x00000005, 0x00000012, 0x00000013, 0x0004003d, 0x0000000d, 0x0000001c, 0x0000001b,
+            0x000200fe, 0x0000001c, 0x00010038, 0x00050036, 0x0000000d, 0x0000001d, 0x00000000, 0x00000018, 0x000200f8, 0x0000001e, 0x00070041, 0x00000015,
+            0x0000001f, 0x00000002, 0x00000012, 0x00000012, 0x00000013, 0x0004003d, 0x0000000f, 0x00000020, 0x0000001f, 0x0004007c, 0x0000000d, 0x00000021,
+            0x00000020, 0x000500aa, 0x0000000c, 0x00000022, 0x00000021, 0x00000013, 0x000300f7, 0x00000023, 0x00000000, 0x000400fa, 0x00000022, 0x00000024,
+            0x00000023, 0x000200f8, 0x00000024, 0x00060041, 0x00000017, 0x00000025, 0x00000004, 0x00000012, 0x00000013, 0x0004003d, 0x0000000d, 0x00000026,
+            0x00000025, 0x000200fe, 0x00000026, 0x000200f8, 0x00000023, 0x00070041, 0x00000015, 0x00000027, 0x00000003, 0x00000012, 0x00000012, 0x00000013,
+            0x0004003d, 0x0000000f, 0x00000028, 0x00000027, 0x0004007c, 0x0000000d, 0x00000029, 0x00000028, 0x000500aa, 0x0000000c, 0x0000002a, 0x00000029,
+            0x00000013, 0x000300f7, 0x0000002b, 0x00000000, 0x000400fa, 0x0000002a, 0x0000002c, 0x0000002b, 0x000200f8, 0x0000002c, 0x00060041, 0x00000017,
+            0x0000002d, 0x00000004, 0x00000012, 0x00000013, 0x0004003d, 0x0000000d, 0x0000002e, 0x0000002d, 0x000200fe, 0x0000002e, 0x000200f8, 0x0000002b,
+            0x00040039, 0x0000000d, 0x0000002f, 0x00000019, 0x000200fe, 0x0000002f, 0x00010038, 0x00050036, 0x0000000a, 0x00000001, 0x00000000, 0x0000000b,
+            0x000200f8, 0x00000030, 0x00040039, 0x0000000d, 0x00000031, 0x0000001d, 0x000100fd, 0x00010038,
+        };
+        size_t gbn = 0; int gbs = 0; char gbe[200] = "";
+        uint32_t *gb = vka_spv_gmem_bypass(CS_GMEM_BYPASS, sizeof CS_GMEM_BYPASS / 4, 0, 1ull << 1, 1ull << 2, 3, &gbn, &gbs, gbe, sizeof gbe);
+        CHECK(gb && gbs == 1 && !gbe[0], "gmem_bypass rewrote only non-c0 check (sites=%d err=%s)", gbs, gbe);
+        if (gb) {
+            if (val) CHECK(validate(gb, gbn, "gmem_bypass"), "gmem_bypass valid SPIR-V");
+            size_t gbn2 = 0; int gbs2 = 0; gbe[0] = 0;
+            uint32_t *gb2 = vka_spv_gmem_bypass(gb, gbn, 0, 1ull << 1, 1ull << 2, 3, &gbn2, &gbs2, gbe, sizeof gbe);
+            CHECK(!gb2 && gbs2 == 0 && !gbe[0], "gmem_bypass is idempotent (sites=%d err=%s)", gbs2, gbe);
+            free(gb2);
+            free(gb);
+        }
     }
     {   // vka_spv_cs_img_ubo: NOSLOT 32-element storage image array indexed by constant UBO_PTR words
         static const uint32_t CS_IMG_UBO_OK[336] = {
@@ -881,6 +1142,29 @@ int main(void) {
             CHECK(hit && !cs && ns == 0, "cs img ubo refuses a subtrahend other than the slot's base (cs=%p ns=%d)", (void *)cs, ns);
             free(cs);
         }
+        {   // the first site's subtrahend the base aligned down, base & 0xffffffc0 (aligned + ((base + 36) - aligned) reads base + 36): rewritten; another word aligned
+            // down (the constant 72) or the base under a mask that is no alignment (0x000fffff): refused. %38 = 0xffffffc0 after the constants, %39 = src & mask after the base's load
+            static const uint32_t and_src[3] = {0x27, 0x22, 0x27}, and_mask[3] = {0x38, 0x38, 0x23};
+            for (int t = 0; t < 3; t++) {
+                uint32_t m[345]; size_t k = 0;
+                for (size_t i = 0; i < 5; i++) m[k++] = CS_IMG_UBO_OK[i];
+                m[3] = 0x3a;
+                for (size_t i = 5; i < 336 && (CS_IMG_UBO_OK[i] >> 16); i += CS_IMG_UBO_OK[i] >> 16) {
+                    const uint32_t *in = CS_IMG_UBO_OK + i; uint32_t op = in[0] & 0xffff, len = in[0] >> 16;
+                    for (uint32_t j = 0; j < len; j++) m[k++] = in[j];
+                    if (op == 43 && in[2] == 0x23) { m[k++] = 0x0004002b; m[k++] = 0x0e; m[k++] = 0x38; m[k++] = 0xffffffc0; }
+                    if (op == 61 && in[2] == 0x27) { m[k++] = 0x000500c7; m[k++] = 0x0e; m[k++] = 0x39; m[k++] = and_src[t]; m[k++] = and_mask[t]; }
+                    if (op == 130 && in[2] == 0x29) m[k - 1] = 0x39;
+                }
+                ns = 0; cn = 0; cerr[0] = 0;
+                uint32_t *ca = vka_spv_cs_img_ubo(m, k, ub_binds, ub_regs, 1, 0u, ns_binds, 1, (1ull << 0) | (1ull << 1) | (1ull << 4), sites, 8, &ns, &cn, cerr, sizeof cerr);
+                if (t == 0) {
+                    CHECK(k == 345 && ca && ns == 2 && sites[0].ubo_reg == 3 && sites[0].ubo_off == 36, "cs img ubo takes the base aligned down as the subtrahend (ns=%d err=%s)", ns, cerr);
+                    if (ca && val) CHECK(validate(ca, cn, "cs img ubo aligned base"), "cs img ubo aligned-base module valid");
+                } else CHECK(k == 345 && !ca && ns == 0, "cs img ubo refuses %s (ca=%p ns=%d)", t == 1 ? "another word aligned down" : "a mask that is no alignment", (void *)ca, ns);
+                free(ca);
+            }
+        }
         {   // SPIR-V 1.4: the entry point keeps its model, id and name and lists the new variables as its interface
             uint32_t m[336]; memcpy(m, CS_IMG_UBO_OK, sizeof m); m[1] = 0x00010400;
             ns = 0; cn = 0; cerr[0] = 0;
@@ -895,6 +1179,97 @@ int main(void) {
         uint32_t *cd = vka_spv_cs_img_ubo(CS_IMG_UBO_DYN, sizeof CS_IMG_UBO_DYN / 4, ub_binds, ub_regs, 1, 0u, ns_binds, 1, (1ull << 4), sites, 8, &ns, &cn, cerr, sizeof cerr);
         CHECK(!cd && ns == 0, "cs img ubo refuses dynamic non-UBO index (cd=%p ns=%d)", (void *)cd, ns);
         free(cd);
+    }
+    // PEANUTS end
+    // PEANUTS begin: vka_spv_ids (the grammar's operand layouts) and vka_spv_lower_addr64 (64-bit integers that only carry an address)
+    {
+        static const uint32_t load_al[] = {6u << 16 | 61, 10, 11, 12, 0x2, 4};               // OpLoad %10 %11 %12 Aligned 4
+        static const uint32_t load_vis[] = {7u << 16 | 61, 10, 11, 12, 0x12, 8, 13};         // OpLoad ... Aligned|MakePointerVisible 8 %13 (operands in bit order)
+        static const uint32_t deco[] = {4u << 16 | 71, 5, 6, 8};                             // OpDecorate %5 ArrayStride 8
+        static const uint32_t gmd[] = {6u << 16 | 75, 3, 4, 0, 5, 1};                        // OpGroupMemberDecorate %3 %4 0 %5 1
+        static const uint32_t sw[] = {7u << 16 | 251, 9, 20, 1, 21, 2, 22};                  // OpSwitch %9 %20 1 %21 2 %22
+        static const uint32_t ext[] = {7u << 16 | 12, 7, 8, 1, 32, 30, 31};                  // OpExtInst %7 %8 %1 32 %30 %31
+        static const uint32_t cst[] = {4u << 16 | 43, 7, 9, 8};                              // OpConstant %7 %9 8
+        static const uint32_t smp[] = {7u << 16 | 88, 7, 9, 10, 11, 0x2, 12};                // OpImageSampleExplicitLod %7 %9 %10 %11 Lod %12
+        static const uint32_t name[] = {3u << 16 | 5, 5, 0x00006261};                        // OpName %5 "ab"
+        static const uint32_t unk[] = {3u << 16 | 0x7ffe, 5, 6};                             // an opcode the grammar does not have
+        static const uint32_t bad[] = {5u << 16 | 61, 10, 11, 12, 0x2};                      // Aligned without its literal
+        static const uint32_t cpy[] = {9u << 16 | 63, 3, 4, 0xa, 16, 14, 0x12, 4, 15};     // OpCopyMemory %3 %4 Aligned|MakePointerAvailable 16 %14 Aligned|MakePointerVisible 4 %15
+        CHECK(ids_are(load_al, 6, 1, 2, (const uint32_t[]){1, 3}, 2), "OpLoad Aligned: the alignment is a literal");
+        CHECK(ids_are(load_vis, 7, 1, 2, (const uint32_t[]){1, 3, 6}, 3), "OpLoad Aligned|MakePointerVisible: literal then the scope id");
+        CHECK(ids_are(deco, 4, 1, 0, (const uint32_t[]){1}, 1), "OpDecorate ArrayStride: target only");
+        CHECK(ids_are(gmd, 6, 1, 0, (const uint32_t[]){1, 2, 4}, 3), "OpGroupMemberDecorate: group, then id / member pairs");
+        CHECK(ids_are(sw, 7, 1, 0, (const uint32_t[]){1, 2, 4, 6}, 4), "OpSwitch: selector, default, then literal / label pairs");
+        CHECK(ids_are(ext, 7, 1, 2, (const uint32_t[]){1, 3, 5, 6}, 4), "OpExtInst: the instruction number is a literal");
+        CHECK(ids_are(cst, 4, 1, 2, (const uint32_t[]){1}, 1), "OpConstant: the value is a literal");
+        CHECK(ids_are(smp, 7, 1, 2, (const uint32_t[]){1, 3, 4, 6}, 4), "OpImageSampleExplicitLod: Lod's operand is an id");
+        CHECK(ids_are(name, 3, 1, 0, (const uint32_t[]){1}, 1), "OpName: the string is not");
+        CHECK(ids_are(unk, 3, 0, 0, (const uint32_t[]){1, 2}, 2), "an unknown opcode: every word may be an id");
+        CHECK(ids_are(bad, 5, 0, 0, (const uint32_t[]){1, 2, 3, 4}, 4), "words that do not fit the layout: every word may be an id");
+        CHECK(ids_are(cpy, 9, 1, 0, (const uint32_t[]){1, 2, 5, 8}, 4), "OpCopyMemory: two memory operand sets, each with its scope id");
+
+        vka_addr64_res lr = {.lowered = -1, .why = "x"};
+        uint32_t *o = vka_spv_lower_addr64(&lr, I64_PTR_COMP, sizeof I64_PTR_COMP / 4);
+        size_t on = lr.nwords;
+        CHECK(o && lr.lowered == 2 && !lr.why[0], "the translator's address form rewritten (%d conversions, %s)", lr.lowered, lr.why);
+        if (o) {
+            CHECK(!has_int64(o, on), "no Int64 capability or 64-bit type left");
+            CHECK(count_op(o, on, 120) == 0 && count_op(I64_PTR_COMP, sizeof I64_PTR_COMP / 4, 120) == 2, "no OpConvertUToPtr left");
+            CHECK(count_op(o, on, 5) == count_op(I64_PTR_COMP, sizeof I64_PTR_COMP / 4, 5) - 2, "the names of the type and of the bit-cast removed");
+            CHECK(on == sizeof I64_PTR_COMP / 4 - 2 - 4 - 4 - 4 - 4, "only those instructions removed (%zu words): the capability, two names, the type, the bit-cast", on);
+            uint32_t vec = 0, ppsb = 0;   // the uvec2 and the physical storage buffer pointer type, from the original
+            for (size_t i = 5; i < sizeof I64_PTR_COMP / 4; i += I64_PTR_COMP[i] >> 16) {
+                if ((I64_PTR_COMP[i] & 0xffff) == 80) vec = I64_PTR_COMP[i + 2];   // OpCompositeConstruct
+                if ((I64_PTR_COMP[i] & 0xffff) == 32 && I64_PTR_COMP[i + 2] == 5349) ppsb = I64_PTR_COMP[i + 1];
+            }
+            int casts = 0;
+            for (size_t i = 5; i < on; i += o[i] >> 16) if ((o[i] & 0xffff) == 124 && o[i + 1] == ppsb) casts += o[i + 3] == vec;
+            CHECK(vec && ppsb && casts == 2, "each pointer is an OpBitcast of the uvec2 (%d)", casts);
+            if (val) { CHECK(validate_env(o, on, "i64 ptr", "vulkan1.1"), "rewritten module valid for Vulkan 1.1");
+                       CHECK(validate_env(o, on, "i64 ptr", "vulkan1.3"), "rewritten module valid for Vulkan 1.3"); }
+            free(o);
+        }
+        static const struct { const uint32_t *w; size_t n; const char *what; } refuse[] = {
+            {I64_ADD_COMP, sizeof I64_ADD_COMP / 4, "a 64-bit add"}, {I64_CMP_COMP, sizeof I64_CMP_COMP / 4, "a 64-bit compare"},
+            {I64_CONST_COMP, sizeof I64_CONST_COMP / 4, "a 64-bit constant"}};
+        for (int k = 0; k < 3; k++) {
+            lr.lowered = -1;
+            o = vka_spv_lower_addr64(&lr, refuse[k].w, refuse[k].n);
+            CHECK(!o && lr.why[0] && lr.lowered == 0, "%s refused (%s)", refuse[k].what, lr.why);
+            free(o);
+        }
+        strcpy(lr.why, "x");
+        o = vka_spv_lower_addr64(&lr, SPV_PFB_FRAG, sizeof SPV_PFB_FRAG / 4);
+        CHECK(!o && !lr.why[0] && lr.lowered == 0, "a module without Int64 is left alone, with no error (%s)", lr.why);
+        free(o);
+        CHECK(vka_spv_addr64_wanted(-1, 0) == 1 && vka_spv_addr64_wanted(-1, 1) == 0, "unset: the rewrite follows the device's shaderInt64");
+        CHECK(vka_spv_addr64_wanted(1, 1) == 1 && vka_spv_addr64_wanted(0, 0) == 0, "DM_VK_I64_ADDR_LOWER=1 / 0 forces it on / off");
+        // DM_VK_I64_SPV_DIR=<folder of .spv modules>: each one that declares Int64 rewritten and validated, or refused
+        const char *idir = getenv("DM_VK_I64_SPV_DIR");
+        if (idir) {
+            DIR *d = opendir(idir); struct dirent *de; int with = 0, done = 0, refused = 0, bad = 0, conv = 0;
+            while (d && (de = readdir(d))) {
+                size_t l = strlen(de->d_name); if (l < 5 || strcmp(de->d_name + l - 4, ".spv")) continue;
+                char path[1024]; snprintf(path, sizeof path, "%s/%s", idir, de->d_name);
+                FILE *f = fopen(path, "rb"); if (!f) continue;
+                long sz = fseek(f, 0, SEEK_END) ? -1 : ftell(f);
+                if (sz < 20 || fseek(f, 0, SEEK_SET)) { fclose(f); continue; }
+                uint32_t *w = malloc((size_t)sz); size_t nw = w ? fread(w, 1, (size_t)sz, f) / 4 : 0; fclose(f);
+                if (!w) continue;
+                with += has_int64(w, nw);
+                o = vka_spv_lower_addr64(&lr, w, nw); on = lr.nwords;
+                if (!o && lr.why[0]) { refused++; if (refused <= 4) printf("  %s kept its 64-bit integers: %s\n", de->d_name, lr.why); }
+                if (o) {
+                    done++; conv += lr.lowered;
+                    int ok = !has_int64(o, on) && (!val || (validate_env(o, on, path, "vulkan1.1") && validate_env(o, on, path, "vulkan1.3")));
+                    bad += !ok; CHECK(ok, "%s rewritten and valid", path);
+                    free(o);
+                }
+                free(w);
+            }
+            if (d) closedir(d);
+            printf("t_android_spvpatch: %d modules with Int64 in %s: %d rewritten (%d conversions), %d refused, %d invalid\n", with, idir, done, conv, refused, bad);
+        }
     }
     // PEANUTS end
     printf("t_android_spvpatch: %s%s\n", g_fail ? "FAILED" : "ok", val ? "" : " (no spirv-val: structure only)");

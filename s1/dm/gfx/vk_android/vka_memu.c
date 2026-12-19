@@ -156,6 +156,12 @@ int vka_memu_arena(VkCommandBuffer cb, VkBuffer *buf, VkBuffer *ctl, uint32_t *c
         uint64_t done = vka_done(); int k = -1;
         for (int i = 0; i < NARENA && k < 0; i++) if (g_ar[i].buf && !g_ar[i].used && g_ar[i].fence <= done) k = i;
         for (int i = 0; i < NARENA && k < 0; i++) if (!g_ar[i].buf) k = i;
+        if (k < 0) {
+            // Every arena is still in flight: wait for the earliest one whose fence is already on the queue (never an unsignalled parked commit, which this thread would release later)
+            uint64_t queued = vka_fence_queued(), best_f = UINT64_MAX; int best = -1;
+            for (int i = 0; i < NARENA; i++) if (g_ar[i].buf && !g_ar[i].used && g_ar[i].fence <= queued && g_ar[i].fence < best_f) { best_f = g_ar[i].fence; best = i; }
+            if (best >= 0 && vka_wait_done(best_f, vka_hang_ns())) k = best;
+        }
         if (k < 0) { VRED_ONCE("mesh draws through compute: more than %d submissions in flight with them; the draws of this one are skipped", NARENA); return 0; }
         arena *a = &g_ar[k];
         uint32_t maxw = (uint32_t)((uint64_t)VKA_ENV("DM_VK_MESH_EMU_MB", 256) << 18), want = 4u << 20;   // (words: 16 MiB to start)

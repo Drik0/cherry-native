@@ -60,6 +60,8 @@ From `save_ref`: at 72 s `A`, 8 s later `A`, 14 s later the book is open at Chap
 
 ## Found on this game
 
+- [Small archive records abort the streaming decoder during shader discovery](../../../docs/reference/shaders.md#small-archive-records-abort-the-streaming-decoder-during-shader-discovery). A synthetic record reproduces the reported sizes.
+
 - Unreal Engine 5.4 shaders for the Switch 2: `shaders: 0` from the split.
 - [The SDK's address-region node area](../../../docs/reference/memory.md#the-sdks-address-region-node-area): `nninitStartup` exits. The rule for this `sdk` also matches those of Mario Kart World and Donkey Kong Bananza.
 - More than 16 vertex attributes: every bind refused.

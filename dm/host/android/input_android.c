@@ -625,8 +625,10 @@ static void input_release(void) {   // what is held when the app leaves the scre
 }
 void nxhost_lifecycle(int ev) {
     if (ev == 6) {   // Stop can arrive while a suspend is draining graphics.
-        extern void vka_pso_clean_exit(void);
+        extern void vka_pso_clean_exit(void), vka_sup_report(void), vka_atlas_report(void);
         vka_pso_clean_exit();
+        vka_sup_report();
+        vka_atlas_report();
         return;
     }
     pthread_mutex_lock(&g_lc_mu);

@@ -187,6 +187,17 @@ def sts(offset, rb):   # STS.U32 [RZ + offset], Rb: keeps its result
     return inst(0x000fe80000000800, offset << 40 | rb << 32 | 0xff << 24 | 0x7388)
 
 
+class AttributeAddress(Translated):
+    def test_al2p_byte_address(self):
+        # Keep the result live through a store, including the high bit of the byte offset and RZ as the base.
+        for base, offset in ((7, 0xbc), (255, 0x300)):
+            with self.subTest(base=base, offset=offset):
+                address = inst(0x000e300000000000, offset << 40 | base << 24 | 16 << 16 | 0x7920)
+                store = inst(0x001fe80000000800, 0x00000010ff007388)   # STS [RZ], R16 after AL2P's write barrier 0
+                msl = self.translate(mov(7, 12) + address + store + inst(*EXIT), shared=0x400)
+                self.assertIn(f'[0] = {offset + (12 if base == 7 else 0)}u', msl)
+
+
 class Shared(Translated):
     """Fire Emblem Fortune's Weave's Lighting compute shaders: the exposure histogram and its 64-bit average, in the game's own encodings"""
     STS_SCALED_4 = 0x000fe80000004800, 0x0000000302027388   # STS.U32 [R2 * 4], R3 (6d0f6db3f0d396a3 +0x80 with a value): R2 counts words. Read unscaled, bin b came back at about 4b

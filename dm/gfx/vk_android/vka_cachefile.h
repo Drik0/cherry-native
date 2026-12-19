@@ -101,10 +101,10 @@ static inline int vka_cache_reserve(int fd, off_t length) {
 #endif
 }
 
-static inline int vka_cache_snapshot_open(vka_cache_snapshot *s, const char *path, size_t size) {
+static inline int vka_cache_snapshot_alloc(vka_cache_snapshot *s, const char *path, size_t size, int file) {
     s->capacity = size;
     int flags = MAP_PRIVATE | MAP_ANONYMOUS;
-    if (size >= VKA_CACHE_FILE_THRESHOLD) {
+    if (file) {
         if ((off_t)size <= 0 || (uint64_t)(off_t)size != size) return 0;
         int n = snprintf(s->tmp, sizeof s->tmp, "%s.snapshot", path);
         if (n < 0 || (size_t)n >= sizeof s->tmp) return 0;
@@ -126,6 +126,10 @@ static inline int vka_cache_snapshot_open(vka_cache_snapshot *s, const char *pat
     if (data == MAP_FAILED) return 0;
     s->data = data;
     return 1;
+}
+
+static inline int vka_cache_snapshot_open(vka_cache_snapshot *s, const char *path, size_t size) {
+    return vka_cache_snapshot_alloc(s, path, size, size >= VKA_CACHE_FILE_THRESHOLD);
 }
 
 static inline int vka_cache_snapshot_publish(vka_cache_snapshot *s, const char *path, size_t size, int (*cancelled)(void)) {

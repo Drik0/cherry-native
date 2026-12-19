@@ -18,6 +18,7 @@
 #include "vka_memu_spv.h"
 #include "vka_memu_abi.h"
 #include "vka_memu_sink.h"
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -338,6 +339,15 @@ static int direct_payload_reads(const mod_t *m, uint32_t payload, uint32_t u32, 
     }
     return reads > 0;
 }
+
+// All conversions in a process must use the same shader variant, even after a live env command.
+static pthread_once_t task_guard_once = PTHREAD_ONCE_INIT;
+static int task_guard;
+static void init_task_guard(void) {
+    const char *s = getenv("DM_VK_MEMU_TASK_GUARD");
+    task_guard = !s || strcmp(s, "0") != 0;
+}
+
 uint32_t *vka_memu_cs(const uint32_t *win, size_t nw, int soa, size_t *out_nw, char *err, size_t errn) {
     const char *sink_env = getenv("DM_VK_MEMU_SINK"); uint32_t *sunk = !sink_env || !*sink_env || (int)strtod(sink_env, NULL) ? vka_memu_sink(win, nw, NULL) : NULL; const uint32_t *w = sunk ? sunk : win;   // guest loads moved down to their first use (vka_memu_sink.h; NULL: nothing moved, the module as it came)
     mod_t m; bld_t B; memset(&B, 0, sizeof B); sb_t A = {0}, F = {0}, O = {0};
@@ -350,6 +360,8 @@ uint32_t *vka_memu_cs(const uint32_t *win, size_t nw, int soa, size_t *out_nw, c
     if (L.task) soa = 0;
     B.m = &m; B.next = m.bound;
     bld_base_types(&B);
+    pthread_once(&task_guard_once, init_task_guard);
+    int guard = task_guard;
     const char *direct_env = getenv("DM_VK_MESH_PAYLOAD_DIRECT");
     int direct = 0;
     if (!L.task && payload && direct_env && !strcmp(direct_env, "1")) {
@@ -390,6 +402,7 @@ uint32_t *vka_memu_cs(const uint32_t *win, size_t nw, int soa, size_t *out_nw, c
     uint32_t p_priv_u32 = ptr(&B, SCPrivate, B.t_u32), p_priv_v3u = ptr(&B, SCPrivate, B.t_v3u), p_wg_u32 = ptr(&B, SCWorkgroup, B.t_u32);
     uint32_t pv_a = gvar(&B, p_priv_u32, SCPrivate), pv_b = gvar(&B, p_priv_u32, SCPrivate), pv_c = gvar(&B, p_priv_u32, SCPrivate);   // mesh: vertex base, primitive base, index bias; task: its slot
     uint32_t pv_t = L.task ? 0 : gvar(&B, p_priv_u32, SCPrivate), pv_rem = L.task ? 0 : gvar(&B, p_priv_u32, SCPrivate);   // mesh: the search's task and the tasks left
+    uint32_t pv_own = !L.task && guard ? gvar(&B, p_priv_u32, SCPrivate) : 0;
     uint32_t pv_payload = direct ? gvar(&B, p_priv_u32, SCPrivate) : 0;
     uint32_t pv_width = direct ? gvar(&B, p_priv_u32, SCPrivate) : 0;
     uint32_t payload_read = direct ? B.next++ : 0;
@@ -423,7 +436,7 @@ uint32_t *vka_memu_cs(const uint32_t *win, size_t nw, int soa, size_t *out_nw, c
             size_t sw = strlen((const char *)(x + 3)) / 4 + 1;
             uint32_t ifc[256]; uint32_t ni = 0;
             for (size_t k = 3 + sw; k < len; k++) if (!(x[k] < m.bound && oid[x[k]]) && x[k] != wgvar && !(direct && x[k] == payload) && ni < 240) ifc[ni++] = x[k];
-            uint32_t add[] = {arena, recs, ctl, pc, in_wg, in_nwg, pv_a, pv_b, pv_c, new_wgvar, lidvar, pv_payload, pv_width, pv_t, pv_rem};
+            uint32_t add[] = {arena, recs, ctl, pc, in_wg, in_nwg, pv_a, pv_b, pv_c, new_wgvar, lidvar, pv_payload, pv_width, pv_t, pv_rem, pv_own};
             for (size_t k = 0; k < sizeof add / 4; k++) if (add[k]) { int dup = 0; for (uint32_t j = 0; j < ni; j++) dup |= ifc[j] == add[k]; if (!dup) ifc[ni++] = add[k]; }
             uint32_t pre[2] = {EMGLCompute, emu_main};
             sb_str_ins(&O, OpEntryPoint, pre, 2, (const char *)(x + 3), ifc, ni);
@@ -462,12 +475,15 @@ uint32_t *vka_memu_cs(const uint32_t *win, size_t nw, int soa, size_t *out_nw, c
     size_t tpos = O.n;
 
     // The functions, with the outputs' stores turned into arena stores
+    uint32_t function = 0;
     for (size_t i = m.first_fn; i < m.n;) {
         uint32_t op = m.w[i] & 0xffff, len = m.w[i] >> 16; const uint32_t *x = m.w + i;
         i += len;
         if ((op == OpAccessChain || op == OpInBoundsAccessChain) && len >= 4) {
             uint32_t base = x[3], res = x[2];
             if (direct && base == payload) continue;
+            if (L.task && payload && base == payload && len == 5 && x[4] < m.bound && m.isc[x[4]] && m.cval[x[4]] == 1)
+                ch[res].var = payload;   // task count, distinct from the per-lane payload indices
             if (base < m.bound && oid[base]) {
                 chain_t c = {0}; if (ch[base].var) c = ch[base]; else c.var = base;
                 for (uint32_t k = 4; k < len; k++) { if (c.n == 6) FAIL("an output chain of more than 6 indices"); c.idx[c.n++] = x[k]; }
@@ -494,6 +510,14 @@ uint32_t *vka_memu_cs(const uint32_t *win, size_t nw, int soa, size_t *out_nw, c
         if (op == OpVariable && len == 4 && x[3] == SCFunction && scalar_kind(&m, ptr_pointee(&m, x[1], NULL)) == 'b') {
             if (!cfalse) { cfalse = B.next++; INS(&B.T, OpConstantFalse, B.t_bool, cfalse); }
             INS(&O, OpVariable, x[1], x[2], SCFunction, cfalse); continue;
+        }
+        if (op == OpFunction) function = x[2];
+        // All lanes can publish the same count to payload[1]. The wrapper's barriers order
+        // initialization and consumption, but do not order the writers against one another.
+        // A lane-zero predicate would lose the count when only another lane reaches this store.
+        if (L.task && function != m.entry && payload && op == OpStore && len == 3 && x[1] < m.bound && ch[x[1]].var == payload) {
+            INS(&O, OpAtomicStore, x[1], cwg, c0, x[2]);   // Workgroup, relaxed
+            continue;
         }
         if (op == OpEmitMeshTasksEXT) { uint32_t r = B.next++; INS(&O, OpFunctionCall, B.t_void, r, task_out, x[1]); INS(&O, OpReturn); continue; }
         if (op == OpStore && len >= 3 && x[1] < m.bound && oid[x[1]]) {
@@ -568,13 +592,22 @@ uint32_t *vka_memu_cs(const uint32_t *win, size_t nw, int soa, size_t *out_nw, c
             uint32_t flags = ld(&f, B.t_u32, RECW(&f, rb, VKA_MEMU_R_FLAGS));
             uint32_t istask = op2(&f, OpINotEqual, B.t_bool, op2(&f, OpBitwiseAnd, B.t_u32, flags, cu(&B, VKA_MEMU_F_TASK)), c0);
             uint32_t nt = ld(&f, B.t_u32, RECW(&f, rb, VKA_MEMU_R_NTASK)), cb = ld(&f, B.t_u32, RECW(&f, rb, VKA_MEMU_R_COUNTS));
-            nt = sel(&f, B.t_u32, istask, nt, c1);   // (no task: one, at an offset of 0 read at the arena's start: unused)
-            cb = sel(&f, B.t_u32, istask, cb, c0);
+            // Without a task there is no table. Word zero can already be a vertex another workgroup is writing.
+            // Branch around the loads themselves, including the final offset even with the short search.
+            uint32_t absolute = op2(&f, OpIAdd, B.t_u32, flat, first), task_merge = 0;
+            INS(&O, OpStore, pv_t, c0);
+            if (guard) {
+                INS(&O, OpStore, pv_own, absolute);
+                task_merge = fn_if(&f, istask);
+            } else {
+                nt = sel(&f, B.t_u32, istask, nt, c1);
+                cb = sel(&f, B.t_u32, istask, cb, c0);
+            }
             uint32_t last = op2(&f, OpISub, B.t_u32, sel(&f, B.t_u32, op2(&f, OpULessThan, B.t_bool, nt, c1), c1, nt), c1);
             // Each step only while more than one task is left (a step with one left changes nothing): log2(tasks) + 1 steps, none without a task; all 17 with
             // VKA_MEMU_F_SEARCH_FULL (DM_VK_MESH_EMU_SEARCH=0). The condition is the same in the whole workgroup (the record's)
             uint32_t full = op2(&f, OpINotEqual, B.t_bool, op2(&f, OpBitwiseAnd, B.t_u32, flags, cu(&B, VKA_MEMU_F_SEARCH_FULL)), c0);
-            INS(&O, OpStore, pv_t, c0); INS(&O, OpStore, pv_rem, nt);
+            INS(&O, OpStore, pv_rem, nt);
             for (int s = 0; s < 17; s++) {
                 uint32_t rem = ld(&f, B.t_u32, pv_rem);
                 uint32_t sm = fn_if(&f, op2(&f, OpLogicalOr, B.t_bool, op2(&f, OpUGreaterThan, B.t_bool, rem, c1), full));
@@ -589,7 +622,13 @@ uint32_t *vka_memu_cs(const uint32_t *win, size_t nw, int soa, size_t *out_nw, c
             }
             uint32_t t = ld(&f, B.t_u32, pv_t);
             uint32_t ot = ld(&f, B.t_u32, AREA(&f, op2(&f, OpIAdd, B.t_u32, cb, t)));
-            own = sel(&f, B.t_u32, istask, op2(&f, OpISub, B.t_u32, flat, ot), op2(&f, OpIAdd, B.t_u32, flat, first));
+            uint32_t relative = op2(&f, OpISub, B.t_u32, flat, ot);
+            if (guard) {
+                INS(&O, OpStore, pv_own, relative);
+                fn_endif(&f, task_merge);
+                own = ld(&f, B.t_u32, pv_own);
+                t = ld(&f, B.t_u32, pv_t);
+            } else own = sel(&f, B.t_u32, istask, relative, absolute);
             if (direct) {
                 uint32_t wt = ld(&f, B.t_u32, RECW(&f, rb, VKA_MEMU_R_WT)), pl = ld(&f, B.t_u32, RECW(&f, rb, VKA_MEMU_R_PAYLOAD));
                 INS(&O, OpStore, pv_payload, op2(&f, OpIAdd, B.t_u32, pl, op2(&f, OpIMul, B.t_u32, t, wt)));
@@ -604,8 +643,16 @@ uint32_t *vka_memu_cs(const uint32_t *win, size_t nw, int soa, size_t *out_nw, c
                     uint32_t i = k ? op2(&f, OpIAdd, B.t_u32, lid, cu(&B, k * L.threads)) : lid, mg2 = 0;
                     if ((k + 1) * L.threads > L.payload_words) mg2 = fn_if(&f, op2(&f, OpULessThan, B.t_bool, i, cu(&B, L.payload_words)));
                     uint32_t use = op2(&f, OpLogicalAnd, B.t_bool, istask, op2(&f, OpULessThan, B.t_bool, i, wt));
-                    uint32_t v = ld(&f, B.t_u32, AREA(&f, sel(&f, B.t_u32, use, op2(&f, OpIAdd, B.t_u32, src0, i), c0)));
-                    INS(&O, OpStore, chain1(&f, p_wg_u32, payload, i), sel(&f, B.t_u32, use, v, c0));
+                    uint32_t dst = chain1(&f, p_wg_u32, payload, i), src = op2(&f, OpIAdd, B.t_u32, src0, i);
+                    if (guard) {
+                        INS(&O, OpStore, dst, c0);
+                        uint32_t copy = fn_if(&f, use);
+                        INS(&O, OpStore, dst, ld(&f, B.t_u32, AREA(&f, src)));
+                        fn_endif(&f, copy);
+                    } else {
+                        uint32_t v = ld(&f, B.t_u32, AREA(&f, sel(&f, B.t_u32, use, src, c0)));
+                        INS(&O, OpStore, dst, sel(&f, B.t_u32, use, v, c0));
+                    }
                     if (mg2) fn_endif(&f, mg2);
                 }
                 INS(&O, OpControlBarrier, cwg, cwg, csem);

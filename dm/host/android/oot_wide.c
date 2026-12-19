@@ -48,38 +48,6 @@ static _Atomic unsigned g_fixes;
 static double aspect(void) { return ws_aspect(&g_cfg, OOT_MAIN_BUILD, "oot"); }
 static uint8_t *main_base(void) { return ws_main_base(); }
 
-// ---- draw distance (DM_OOT_DRAW_DISTANCE) ----
-// The main camera's sead::PerspectiveProjection also keeps its near plane at +0x98 and far plane at +0x9c (the matrix update at main+0x3485cc0 builds m22 / m23 from them
-// and the flag at +0xa; culling reads them too). The game's far plane is 25000 in play (1000 on the title screen), far beyond anything its fog shows, and the game culls and
-// clips by it. DM_OOT_DRAW_DISTANCE=<10..20000> (game units, about metres) caps the far plane at near + that distance: what lies beyond is clipped and the game's own frustum
-// culling drops it (castle market, 50: 38 % fewer draws and 26 % less GPU time, the far street fades into the fog). Read at every camera update, so the in-game panel / `nxctl.sh
-// env` changes it live; unset, 0 or a value above the game's own far plane leaves the game as it made it. The same gates and the same "16:9 camera" test as the aspect fix pick the
-// projection; shadow and light projections have other shapes. Not a general mechanism: the engine's planes are this build's (+0x98 / +0x9c are the same in every sead title, the
-// gates are fixed addresses of this build; BINDING in patches.py) and no host-side lever sees what the game decides to draw.
-static ws_seen_t g_far_seen;   // projections whose far plane we wrote, and the value
-static _Atomic unsigned g_far_logged;
-static double far_distance(void) {
-    const char *e = getenv("DM_OOT_DRAW_DISTANCE");
-    if (!e || !*e) return 0;
-    char *end;
-    double v = strtod(e, &end);
-    if (*end || !(v >= 10 && v <= 20000)) return 0;   // not a number, or below what a scene needs (the player's own feet are inside 10)
-    return v;
-}
-static void far_fix(uint64_t proj) {
-    double d = far_distance();
-    float nr = rdf(proj + P_NEAR), fr = rdf(proj + P_FAR);
-    if (!(nr >= 0.0f && nr < fr && fr < 1e8f)) return;   // no planes the game made
-    if (ws_seen_has(g_far_seen, proj, fr)) return;   // the far plane is one we wrote: not capped twice
-    unsigned k = atomic_load_explicit(&g_far_logged, memory_order_relaxed);
-    if (k < 8 && atomic_compare_exchange_strong_explicit(&g_far_logged, &k, k + 1, memory_order_relaxed, memory_order_relaxed))   // the first planes seen, with or without the cap
-        LOGQ(misc, "oot far: projection near %.3f far %.1f (draw distance %.0f)", nr, fr, d);
-    if (!d || fr <= nr + d) return;
-    float nf = (float)(nr + d);
-    wrf(proj + P_FAR, nf);
-    ws_seen_set(g_far_seen, proj, nf);
-}
-
 // ---- model LOD distance (DM_OOT_LOD_SCALE) ----
 // The model LOD level is picked per model and view by one function, main+0x31d4d80 (and the same code inlined at main+0x31d48b0, +0x7bb80 three times, +0x12142c0, +0x3627b20,
 // +0x36982e0), on the graphics scene manager (its ModelLodParam handle at +0xd50, the param object at handle +0x150). Its distance path (the only one: its screen-size path needs a
@@ -90,7 +58,7 @@ static void far_fix(uint64_t proj) {
 // levels nearer (k 0.5: about half the distance for models whose LOD starts within 50 units; the steps after the start come k times sooner for all). The game's own LOD meshes,
 // no clip. The gate is the scene manager's per-frame view update (main+0x4753c8, after it stored its LOD distance offset +0xd8c): read every frame, so the in-game panel /
 // `nxctl.sh env` changes it live; unset, invalid or 1 puts back the game's values (they are remembered; a fresh value the game writes is taken as its own). The param object is
-// only written when it is ModelLodParam (its vtable) and has no parent param (the game would read the parent's value). A per-game rule like the draw distance: the host sees no LOD.
+// only written when it is ModelLodParam (its vtable) and has no parent param (the game would read the parent's value). A per-game rule: the host sees no LOD.
 #define OOT_LOD_PARAM_VT 0x4b87a88   // ModelLodParam's vtable, main-relative (its constructor main+0xf7e7d0)
 enum { M_LOD_PARAM = 0xd50, M_LOD_START = 0xd90, LP_PARENT = 0x10, LP_MAXLEVEL = 0x50, LP_MAXLEVEL_OWN = 0x5d };
 typedef struct { uint64_t at; float orig, wrote; } lod_kept_t;
@@ -150,7 +118,6 @@ static void fix(uint64_t proj) {
     if (!close_to(rdf(proj + P_ASPECT), K169, 0.01)) return;
     float tn = rdf(proj + P_TAN);
     if (!(tn > 0.01f && tn < 20.0f)) return;   // not a perspective lens the game made
-    if (!strcmp(dm_main_build(), OOT_MAIN_BUILD)) far_fix(proj);
     if (!a) return;
     if (a < K169) {
         if (!ws_seen_has(g_seen, proj, tn)) {

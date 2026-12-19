@@ -25,7 +25,7 @@ class Wiring(unittest.TestCase):
         self.assertNotIn('sampleTried', o)                 # the old per-process set that marked a pack tried when the lock was busy
         self.assertIn('SampleQueue', o)
         self.assertIn('SampleQueue.holdReason', o)         # one gate: game, packer, settle time, calm, cooling
-        self.assertIn('LayerWatch.backgroundCalm', o)
+        self.assertIn('LayerWatch.checkPause(c, false, false)', o)
         self.assertIn('static void playTakesLead', o)
         self.assertIn('static void sampleSkip', o)
         self.assertIn('EXTRA_STOP', o)
@@ -71,12 +71,13 @@ class Wiring(unittest.TestCase):
         self.assertIn("PROGRESS_FILE = 'progress.json'", p)
         self.assertIn('EXIT_STOPPED', p)
 
-    def test_the_service_takes_the_lines_thermal_rule(self):
-        """The launcher's line starts a check on a severe phone with no game (backgroundCalm); the service must not refuse it with the in-game rule (phone test 2026-11-16)"""
+    def test_the_service_rechecks_the_sample_budget(self):
+        """The worker rechecks before starting and while a sample runs, even if the launcher goes away."""
         s = text('android/app/src/ondevice/java/dev/nxnative/android/LayerService.java')
-        self.assertIn('isSample ? LayerWatch.backgroundPause(this)', s)
-        w = text('android/app/src/main/java/dev/nxnative/android/LayerWatch.java')
-        self.assertIn('static boolean backgroundCalm(Context c) { return backgroundPause(c) == null; }', w)
+        self.assertIn('isSample || idle ? LayerWatch.checkPause(this, idle, false)', s)
+        self.assertIn('LayerWatch.checkPause(this, idle, true)', s)
+        self.assertIn('watch = watchCheck(idle)', s)
+        self.assertNotIn('newWakeLock(', s)
 
     def test_known_transitions_need_no_check(self):
         """A candidate whose older library's VK chain is a row of vka_known_transitions.tsv for this chain is kept with no check and no card (Ondevice.knownKeep before the line);

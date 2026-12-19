@@ -1,6 +1,7 @@
 // The resident keeper's walk (dm/gfx/vk_android/vka_reskeep.h; vka_mem.c "Resident keeper", DM_MEM_KEEP): residency vectors as mincore gives them, the runs of
 // missing pages, the budget that cuts a pass short and the cursor that resumes there, and regions that go away between passes
 #include "../../gfx/vk_android/vka_reskeep.h"
+#include "../../gfx/vk_android/vka_fbcopy.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -120,7 +121,21 @@ static void test_cooling(void) {
     CHECK(vkrk_cool_budget(0, 4) == 0, "rate 0: no cooling budget");
 }
 
+static void test_file_copies(void) {
+    _Atomic uint64_t bits[2] = {0};
+    vkfb_pages p = {PG, 129 * PG, bits};
+    vkfb_mark(&p, PG, 129 * PG, 1);
+    CHECK(vkfb_covered(&p, PG - 1, 130 * PG) == 128 * PG, "clip to the guest block");
+    CHECK(vkfb_covered(&p, 65 * PG - 3, 7) == 7, "copy across words");
+    vkfb_mark(&p, 64 * PG, 66 * PG, 0);
+    CHECK(!vkfb_covered(&p, 65 * PG - 3, 7) && vkfb_covered(&p, 64 * PG - 1, 2 * PG + 3) == 3, "placed hole");
+    CHECK(vkfb_covered(&p, PG + 1, 1) == 1 && !vkfb_covered(&p, PG + 1, 0), "small copies");
+    size_t skip = 0;
+    CHECK(vkfb_short_run(3, &skip) && !vkfb_short_run(4, &skip) && vkfb_short_run(1, &skip) && skip == 4 * PG, "two short runs in one copy");
+}
+
 int main(void) {
+    test_file_copies();
     test_keep_at_move();
     test_cooling();
     test_all_resident();

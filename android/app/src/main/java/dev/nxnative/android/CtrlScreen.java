@@ -58,7 +58,7 @@ final class CtrlScreen {
         view = null;
     }
 
-    private static LinearLayout cards; private static TextView hint; private static Button ok, touchJoin;
+    private static LinearLayout cards; private static TextView hint; private static Button ok, touchJoin, dock;
     private static float dp;
 
     private static void show(GameActivity a) {
@@ -81,7 +81,8 @@ final class CtrlScreen {
         Button cancel = button(a, Tx.s(R.string.game_cancel_b), v -> Native.ctrlButton(0));
         touchJoin = button(a, Tx.s(R.string.game_join_with_on_screen_controls), v -> Native.ctrlButton(2));
         ok = button(a, Tx.s(R.string.game_ok_a), v -> Native.ctrlButton(1));
-        buttons.addView(cancel); buttons.addView(touchJoin); buttons.addView(ok);
+        dock = button(a, Tx.s(R.string.ctrl_dock), v -> GameDisplay.s1SetMode(a, a.titleId(), true)); dock.setVisibility(View.GONE);
+        buttons.addView(cancel); buttons.addView(touchJoin); buttons.addView(dock); buttons.addView(ok);
         box.addView(buttons, lp(LinearLayout.LayoutParams.WRAP_CONTENT, 20));
         FrameLayout root = a.rootView();
         int at = root.indexOfChild(a.panelView());   // under the in-game panel, so Stop stays reachable
@@ -98,6 +99,11 @@ final class CtrlScreen {
             String[] h = lines[0].split("\t", -1);
             int min = num(h, 1), max = num(h, 2); boolean canEnd = num(h, 4) != 0, touch = num(h, 5) != 0;
             hint.setText(Tx.s(R.string.game_press_lr_hint, max == 1 ? Tx.s(R.string.game_1_player) : Tx.s(R.string.game_n_players, min > 1 && min != max ? min + "–" + max : String.valueOf(max))));
+            // The host says the game asked again right after an OK with two or more players in handheld mode (input_android.c AGAIN_NS): a game that takes one player only
+            // there, as Mario Kart 8 Deluxe, asks forever. Offered until the player switches
+            boolean again = num(h, 6) != 0 && screen != null && GameDisplay.canDock(screen, screen.titleId());
+            if (again) hint.setText(Tx.s(R.string.ctrl_dock_hint));
+            dock.setVisibility(again ? View.VISIBLE : View.GONE);
             ok.setEnabled(canEnd); ok.setAlpha(canEnd ? 1f : 0.4f);
             touchJoin.setVisibility(touch && screen != null && !screen.gamepadConnected() ? View.VISIBLE : View.GONE);
             GameActivity a = screen;

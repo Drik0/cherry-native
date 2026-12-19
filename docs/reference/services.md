@@ -1251,6 +1251,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Found on:** [Echoes of Wisdom](../../dm/games/01008CF01BAAC000/README.md#found-on-this-game) 1.1.0 on the AYN Thor (2026-11-16).
 - **Check:** `test_android_gamefonts.py`; on the phone, `DM_SHARED_FONT=<the new font>` in `env.txt` tries a font without a new APK.
 
+### The mouse by handle
+
+- **Symptom:** `[RED] sf: the game connects to service hid itself, which the host does not serve`, then `game called nn::diag abort: Result 0xe15` just past `hid::InitializeMouse(MouseHandle const&)` in `sdk` (`sdk+0x6c8f50` in SDK 22.2), when the game leaves its loading screen.
+- **Cause:** newer SDKs take the mouse by handle (`GetMouseHandle`, `InitializeMouse(handle)`, `GetMouseStates(..., handle)`); only the forms without a handle were hooked, so the SDK's own opened the hid service.
+- **Fix:** the handle forms are hooked beside the others (`hle_hid.c`): handle 0, no states, not connected.
+- **Check:** by reading the SDK's code and a scan of the game's imports for other calls that reach an unserved service; not yet run on a device.
+- **Found on:** [The Witcher 3, Switch 2 Edition](../../dm/games/040012F028BC2000/README.md).
+
 ### The Joy-Con mouse pointer
 
 - **Symptom:** `[RED] sf: the game connects to service hid itself, which the host does not serve`, then `game called nn::diag abort: Result 0xe15` in `sdk`, at boot of a Switch 2 game that sets up the Joy-Con's mouse mode.
@@ -1355,3 +1363,10 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Cause:** `PlayReport::Send` returns a nontrivial `AsyncContext` in the caller's x8 storage that expects an initialized state and connects to `prepo:u` if unhandled.
 - **Fix:** in `dm/host/hle_offline.c`, `h_prepo_SendU` invokes the guest's `nn::prepo::AsyncContext::AsyncContext(Result)` constructor with `RES_OK` via x8, completing the asynchronous telemetry report offline without requiring a service session.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md).
+
+### TensorRT and GameChat camera queries during startup
+- **Symptom:** a Switch 2 game stops at startup with a null read in the SDK's `IsTensorRtSupported` or `AttachToLocalCamera...ChangedEvent`.
+- **Cause:** the SDK calls go through service objects the host never opens.
+- **Fix:** `hle_oe.c` answers that TensorRT is unavailable; `hle_misc.c` binds the camera events and answers the camera and audio queries as an offline chat does.
+- **Check:** the game passes its startup.
+- **Found on:** Super Mario Party Jamboree + Jamboree TV (upstream). Ported 2026-12-19, not yet checked on a phone.

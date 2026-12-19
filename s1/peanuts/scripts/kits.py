@@ -67,6 +67,10 @@ MANIFEST_COLUMNS = '# title ID\tversion\tfile\tsize\tsha256\tbuild\tplay'
 SIGNING_KEY = 'peanuts/kits/signing-key.pub'   # the releases' public key a remote APK carries (build.gradle NX_KITS_KEY, Kits.signed)
 MAX_KIT = 64 << 20   # Kits.MAX_KIT: the app takes no manifest with a larger kit, so one would stop every game's kits
 TEST_APP = 'dev.nxnative.android.test.peanuts'   # never the Peanuts Native release (dev.nxnative.android.peanuts): players' data
+RELEASE_APP = 'dev.nxnative.android.peanuts'   # install --app refuses it
+INDEX_CODE = 48   # the index column that says the game's profile has code (build.gradle codeOf, Profile.parse, Kits.CODE_COLUMN): "1" with a patches.py
+KIT_GAMES = 'dm/games/'   # kit format (kept for 0.2.0/0.2.1 kit compatibility)
+TOOLS_GAMES = 'dm/games/'   # folder prefix inside tools.zip and the unpacked tools directory
 KIT_TIME = (1980, 2, 1, 0, 0, 0)   # nxKits' fixed entry time, new GregorianCalendar(1980, 1, 1) (months count from 0)
 KIT_COMMENT = b'Developed by @davdxpx'   # every kit's zip comment, as nxKits writes it
 PLAY = ('profile.bin', 'seed', 'programs')
@@ -144,15 +148,16 @@ def tools_files(repo, g, mode, r, files=None):
     (it comes as a mod kit, mod_make)"""
     out = {}
     for sub, f in (files if files is not None else walk(repo, g)).items():
-        path = f'dm/games/{g}/{sub}'
-        if (mode == 'bundled' or sub in ('game.tsv', 'patches.py')) and not any(x.match(path) for x in r['exclude']):
+        path = f'{TOOLS_GAMES}{g}/{sub}'
+        if any(x.match(path) for x in inc) and not any(x.match(path) for x in r['exclude']):
             out[path] = f
     return out
 
 
 def kit_files(repo, g, r, files=None):
-    """What nxKits puts of dm/games/<g>/ into the game's kit: no code (patches.py comes with the APK's tools.zip)"""
-    return {f'dm/games/{g}/{sub}': f for sub, f in (files if files is not None else walk(repo, g)).items()
+    """What nxKits puts of dm/games/<g>/ into the game's kit (under KIT_GAMES): its data, patches.tsv and the files its rows name too, and no code (patches.py comes with the
+    APK's tools.zip)"""
+    return {f'{KIT_GAMES}{g}/{sub}': f for sub, f in (files if files is not None else walk(repo, g)).items()
             if sub not in r['skip_top'] and not set(sub.split('/')) & r['skip_part'] and not sub.endswith('.py') and not sub.startswith('mod_ports/')}
 
 
@@ -256,18 +261,94 @@ def kit_tsv(g, files, hashes=None):
     SHA-256s, their own when None (kit_digest)"""
     names = sorted(files)
     hashes = hashes or {n: sha(files[n]) for n in names}
-    digest = lambda part: sha(''.join(f'{n}\t{hashes[n]}\n' for n in names if n.startswith(part)).encode('utf-8'))
-    build, play = digest('dm/games/'), digest('profiles/')
+    digest = lambda part: sha(''.join(f'{n}\t{hashes[n]}\n' for n in names if n.startswith(part) and not is_delta(n)).encode('utf-8'))
+    build, play = digest(KIT_GAMES), digest('profiles/')
     profile = files.get(f'profiles/{g}.profile.bin')
     head = ['format\t1', f'title_id\t{g}', f'profile_schema\t{profile[:8].hex() if profile else ""}', f'build\t{build}', f'play\t{play}']
     return '\n'.join(head + [f'file\t{n}\t{hashes[n]}' for n in names]) + '\n', build, play
+
+
+def shader_inputs(g, files):
+    """A kit's shader inputs digest from its own files, as build.gradle's shaderInputsOf makes it from the tree for the game index: a guest Vulkan game's lock
+    (guest_spirv, guest_vulkan), else dmsh_chain.py's inputs (its shader tables and game.tsv's nvn_* and shader_* rows), which a library's inputs.tsv names.
+    The app checks the pack's library and a newer kit against it (Pack.libraryProblem, Kits.fix)"""
+    gd = f'{KIT_GAMES}{g}/'
+    for key, form in (('guest_spirv', 'spirv'), ('guest_vulkan', 'vulkan')):
+        rows = [line.rstrip('\t').split('\t')[1:] for line in files.get(gd + 'game.tsv', b'').decode('utf-8').splitlines() if line.startswith(key + '\t')]
+        if rows:
+            return f'{form}:' + (':'.join(rows[0]) if form == 'spirv' else rows[0][0])
+    for p in ('dm/games', 'dm/gfx/tools'):
+        if str(REPO / p) not in sys.path:
+            sys.path.insert(0, str(REPO / p))
+    before, sys.dont_write_bytecode = sys.dont_write_bytecode, True   # no dm/games/__pycache__: release-kits.sh wants dm/games as committed, ignored files too
+    try:
+        import dmsh_chain
+        import game as profile
+    finally:
+        sys.dont_write_bytecode = before
+    with tempfile.TemporaryDirectory() as t:
+        d = Path(t) / g
+        d.mkdir()
+        (d / 'game.tsv').write_bytes(files.get(gd + 'game.tsv', b''))   # none (no kit nxKits makes): a profile of no rows
+        for n in dmsh_chain.INPUT_TABLES:
+            if gd + n in files:
+                (d / n).write_bytes(files[gd + n])
+        return dmsh_chain.inputs(profile.Game(d))
 
 
 def kit_listing(path, g):
     """A kit's kit.tsv file rows {path: SHA-256} and its game.tsv"""
     _, files = read_kit(path)
     rows = [line.split('\t') for line in files.get('kit.tsv', b'').decode('utf-8').splitlines()]
-    return {c[1]: c[2] for c in rows if c[0] == 'file' and len(c) == 3}, files.get(f'dm/games/{g}/game.tsv', b'')
+    return {c[1]: c[2] for c in rows if c[0] == 'file' and len(c) == 3}, files.get(f'{KIT_GAMES}{g}/game.tsv', b'')
+
+
+# ----- shader delta manifests (BUILD-KITS.md, "Shader updates")
+
+DELTA = 'vk_delta.tsv'   # dm/games/<title ID>/vk_delta.tsv (dm/gfx/tools/vk_android_delta.py): each shader's library entry hash for one translator version
+DELTA_TEXT = 'After an app update, only the shaders that changed are prepared again.'   # next's sentence for a version that brings only a new one
+VK_HEADER = 'dm/gfx/nvn/dmsh_chain_vk.h'   # DMSH_VK_CHAIN: the translator version this tree's APK makes (build.gradle NX_DMSH_VK_CHAIN)
+
+
+def is_delta(name):
+    """Whether a kit file is its game's shader delta manifest, which neither the build nor the play digest counts: it shortens the shader update after an app
+    update and changes no library (vk_android_build.py checks every kept entry against it), so a kit that only gains one asks no phone to rebuild (Kits.fix)"""
+    return name.startswith(KIT_GAMES) and name.endswith('/' + DELTA)
+
+
+def delta_only(a, b):
+    """Two manifest rows of one game whose kits differ (their SHA-256) in the shader delta manifest alone: kit.tsv holds nothing the two digests do not cover"""
+    return (a['build'], a['play']) == (b['build'], b['play'])
+
+
+def kit_delta(repo, g, files):
+    """What is wrong with a kit's shader delta manifest, [] without one. Every phone takes the kit, so the manifest must be hashes only (vk_android_delta.py
+    manifest_problems: every line one of its fixed hex forms, so no path or name rides along) and of this game. One the phones of this tree cannot use (another
+    translator version or other shader inputs: they translate every shader, as without one) is named on stderr and not refused, since a chain bump makes every
+    manifest so until each is published again"""
+    text = files.get(f'{KIT_GAMES}{g}/{DELTA}')
+    if text is None:
+        return []
+    if str(REPO / 'dm/gfx/tools') not in sys.path:
+        sys.path.insert(0, str(REPO / 'dm/gfx/tools'))
+    import vk_android_delta   # this checkout's reader: the manifest's form is its code's
+    try:
+        m = vk_android_delta.parse_manifest(text.decode('utf-8'))
+    except (UnicodeDecodeError, ValueError) as e:
+        return [f'{g}: its {DELTA} is not hashes only: {e}']
+    if m['game'] != g:
+        return [f'{g}: its {DELTA} is of game {m["game"]}']
+    header = repo / VK_HEADER
+    if header.is_file():
+        version = re.search(r'#define DMSH_VK_CHAIN "([0-9a-f]{12})"', header.read_text(encoding='utf-8'))
+        r = subprocess.run([sys.executable, str(repo / 'dm/gfx/tools/dmsh_chain.py'), '--inputs'], env={**os.environ, 'DM_GAME': g}, capture_output=True, text=True)
+        now = (version and version[1], r.stdout.strip())
+        if r.returncode:   # no inputs digest: say why, rather than call the manifest stale
+            print(f'kits.py: {g}: dmsh_chain.py --inputs failed, its {DELTA} is not compared: {(r.stderr.strip().splitlines() or ["exit " + str(r.returncode)])[-1]}', file=sys.stderr)
+        elif (m['version'], m['inputs']) != now:
+            print(f'kits.py: {g}: its {DELTA} is of shader version {m["version"]} and inputs {m["inputs"]}, this tree makes {now[0]} and {now[1] or "?"}: phones '
+                  'translate every shader of the game until a new one is published (BUILD-KITS.md, "Shader updates")', file=sys.stderr)
+    return []
 
 
 # ----- verify
@@ -324,11 +405,13 @@ def check_kit(repo, d, row, r, seeds, generated, allow_dev_seeds):
         out.append(f'{g}: kit.tsv is not what nxKits writes for these files')
     if build != row['build'] or play != row['play']:
         out.append(f'{g}: the manifest\'s build or play digest is not the kit\'s (build {build}, play {play})')
-    prefix, play_names = f'dm/games/{g}/', {f'profiles/{g}.{x}' for x in PLAY}
+    prefix, play_names = f'{KIT_GAMES}{g}/', {f'profiles/{g}.{x}' for x in PLAY}
     out += [f'{g}: {n} is neither in the game\'s folder nor one of its play files' for n in sorted(files) if not n.startswith(prefix) and n not in play_names]
-    out += [f'{g}: {n} is code, which only the APK brings' for n in sorted(files) if n.endswith('.py')]
-    # the game's folder: exactly what a bundled tools.zip takes of it from this tree, but its code
-    bundled = {path: sha(f.read_bytes()) for path, f in tools_files(repo, g, 'bundled', r).items() if not path.endswith('.py')}
+    out += [f'{g}: {n} is code, which only the APK brings' for n in sorted(files) if n.endswith(('.py', '.pyc'))]
+    out += kit_delta(repo, g, files)
+    out += table_problems(g, files)
+    # the game's folder: exactly what a bundled tools.zip takes of it from this tree, but its code (kit entries use KIT_GAMES)
+    bundled = {KIT_GAMES + path[len(TOOLS_GAMES):]: sha(f.read_bytes()) for path, f in tools_files(repo, g, 'bundled', r).items() if not path.endswith('.py')}
     out += [f'{g}: {x}' for x in compare(bundled, {n: sha(b) for n, b in files.items() if n.startswith(prefix)}, 'the tree (tools.zip)', 'the kit')]
     # the play files: profile.bin and seed always, programs with a vk_programs.bin
     for x in ('profile.bin', 'seed'):
@@ -345,6 +428,38 @@ def check_kit(repo, d, row, r, seeds, generated, allow_dev_seeds):
             f = generated / f'{g}.{x}'
             if (f'profiles/{g}.{x}' in files) != f.is_file() or f.is_file() and files[f'profiles/{g}.{x}'] != f.read_bytes():
                 out.append(f'{g}: profiles/{g}.{x} is not the one the APK carries ({GENERATED})')
+    return out
+
+
+REWRITER_DIR = Path(__file__).resolve().parents[2] / 'dm/tools'   # this checkout's rewriter, whose reader a remote app's packer runs on the kit's tables
+
+
+def table_problems(g, files):
+    """The kit's patch tables (dm/games/<g>/patches.tsv: data, a kit carries them; a fix may change them) read with the rewriter's own strict reader
+    (nso_match.read_patch_table) against the kit's game.tsv and the files its rows name, as the phone's packer reads them after Kits.place: what it refuses,
+    and each named file the kit lacks, [] for none or a good one"""
+    prefix = f'{KIT_GAMES}{g}/'
+    tables, game = files.get(prefix + 'patches.tsv'), files.get(prefix + 'game.tsv')
+    if tables is None:
+        return []
+    if game is None:
+        return [f'{g}: its patches.tsv without its game.tsv, whose build rows it names']
+    # the files its rows name (a variant's rows, a frame step's moved code): the rewriter reads them beside the table, and takes one that is missing for no
+    # variant or no frame step, so a kit without one would build the game without it, silently
+    out = [f'{g}: its patches.tsv names {n}, which the kit lacks' for n in sorted(table_files(tables.decode('utf-8', 'replace'))) if prefix + n not in files]
+    if str(REWRITER_DIR) not in sys.path:
+        sys.path.insert(0, str(REWRITER_DIR))
+    import nso_match  # noqa: E402  (the rewriter's: no copy of its rules here)
+    with tempfile.TemporaryDirectory() as t:
+        for n, b in files.items():   # the game's whole folder as Kits.place puts it, so the reader checks each named file's pinned SHA-256 too
+            if n.startswith(prefix) and '..' not in n.split('/'):
+                (Path(t) / n[len(prefix):]).parent.mkdir(parents=True, exist_ok=True)
+                (Path(t) / n[len(prefix):]).write_bytes(b)
+        where = str(Path(t) / 'patches.tsv')
+        try:
+            nso_match.read_patch_table(where)
+        except (nso_match.TableError, UnicodeDecodeError) as e:
+            out.append(f'{g}: its patches.tsv is not one the rewriter reads ({str(e).replace(where, "patches.tsv").replace(t + os.sep, "")})')
     return out
 
 
@@ -422,11 +537,11 @@ def equivalence(repo, games):
         if 'game.tsv' not in files:
             out.append(f'{g}: no dm/games/{g}/game.tsv')
             continue
-        hashes = {f'dm/games/{g}/{sub}': sha(f.read_bytes()) for sub, f in files.items()}
-        prefix = f'dm/games/{g}/'
+        hashes = {f'{TOOLS_GAMES}{g}/{sub}': sha(f.read_bytes()) for sub, f in files.items()}
+        prefix, kit_prefix = f'{TOOLS_GAMES}{g}/', f'{KIT_GAMES}{g}/'
         bundled = {p: hashes[p] for p in tools_files(repo, g, 'bundled', r, files)}
         placed = {p: hashes[p] for p in tools_files(repo, g, 'remote', r, files) if not p.startswith(prefix) or p.endswith('.py')}   # place keeps only the code
-        placed.update({p: hashes[p] for p in kit_files(repo, g, r, files) if p.startswith(prefix)})
+        placed.update({prefix + p[len(kit_prefix):]: hashes[prefix + p[len(kit_prefix):]] for p in kit_files(repo, g, r, files) if p.startswith(kit_prefix)})
         out += [f'{g}: {x}' for x in compare(bundled, placed, 'a bundled tools.zip', 'a remote one with the kit placed')]
     return out
 
@@ -706,6 +821,190 @@ def published(new, old, history=None, repo=REPO):
     return out
 
 
+# ----- baselines: the default-gate epoch each game's kit was checked at (BUILD-KITS.md, "Baselines")
+
+EPOCH = re.compile('0|[1-9][0-9]{0,5}')   # a baseline, as game.py takes it
+
+
+def game_baseline(game_tsv, where='game.tsv'):
+    """A game.tsv's (bytes) baseline as game.py reads the key: its first baseline row, 0 without one; Problem when that is not an epoch"""
+    for line in game_tsv.decode('utf-8', 'replace').splitlines():
+        c = line.split('\t')
+        if line.strip() and not line.lstrip().startswith('#') and c[0].strip() == 'baseline':
+            v = '\t'.join(x.strip() for x in c[1:])
+            if not EPOCH.fullmatch(v):
+                raise Problem(f'{where}: baseline {v!r} is not an epoch, a whole number from 0')
+            return int(v)
+    return 0
+
+
+def has_baselines(app):
+    """Whether a manifest of this app version names each kit's baseline (build.gradle nxKits): from 0.2.0 on, whose lines have kits releases of their own. A 0.1.x
+    manifest keeps its seven columns, since the 0.1.x kits.py (release-kits.sh of a fix) reads every manifest of the kits release and takes no other row"""
+    m = re.match(r'(\d+)\.(\d+)', app)
+    return bool(m) and (int(m[1]), int(m[2])) >= (0, 2)
+
+
+def check_baselines(repo, d, app, rows):
+    """What is wrong with the kits' baselines: one below the release's floor F, the newest retired default-gate epoch (each kit's game.tsv's), and from 0.2.0 on a
+    manifest row without one or with another than its kit's. Above E is game.py's: it refuses that baseline in the build, and E never falls. Below F it lets a
+    game without a baseline row (0) through, and a gate that retires later changes no game.tsv, so nxGenericProfiles does not run game.py again"""
+    if str(REPO / 'dm/tools') not in sys.path:
+        sys.path.insert(0, str(REPO / 'dm/tools'))   # here, not at the top: the subcommands that check no floor run without dm/tools
+    import env_switches  # the default gates' table and the window F to E (peanuts-docs/development/development.md "Default gates")
+    floor, out = env_switches.window(repo)[0], []
+    for g, row in rows.items():
+        b = row.get('baseline')
+        if (b is None) == has_baselines(app):
+            out.append(f'{g}: its manifest row has no baseline: run kits.py build again (nxKits writes it from game.tsv)' if b is None else
+                       f'{g}: its manifest row has a baseline, which a manifest of {app} has not (the tools of {app} read seven columns)')
+        try:
+            files = read_kit(Path(d) / row['file'])[1]
+        except Problem:
+            continue   # no kit, or not a zip: check_kit says so
+        try:
+            kit = game_baseline(files.get(f'{KIT_GAMES}{g}/game.tsv', b''), f'{g}: its kit\'s game.tsv')
+        except Problem as e:
+            out.append(str(e))
+            continue
+        if b is not None and b != kit:
+            out.append(f'{g}: the manifest says baseline {b}, its kit\'s game.tsv {kit}')
+        if kit < floor:
+            out.append(f'{g}: baseline {kit} is below this release\'s default-gate floor {floor} ({env_switches.RETIRED}): the old defaults it keeps are gone, raise its baseline in a new version')
+    return out
+
+
+def baseline_notes(g, changed, old_game, new_game, note):
+    """The notes of a game's next version: note, and a changed row when its baseline rose (it takes the newer default of each default gate in between that it does not
+    hold); that row in note's place when the rise is all that changed"""
+    was, now = game_baseline(old_game, f'{g}: game.tsv before'), game_baseline(new_game, f'{g}: game.tsv')
+    if now <= was:
+        return [note]
+    rest = lambda b: [line for line in b.decode('utf-8', 'replace').splitlines() if line.split('\t')[0].strip() != 'baseline']
+    row = ('changed', 'Takes the app\'s newer defaults.')
+    return [row] if note[0] == 'fixed' and set(changed) == {'game.tsv'} and rest(old_game) == rest(new_game) else [note, row]
+
+
+# ----- the minimum app version: the oldest app of the kit's line that reads everything the kit holds (BUILD-KITS.md, "Minimum app version")
+
+def app_key(v):
+    """An app version as numbers to compare (X, Y, Z, W), None when it is not one (a bring-up build's 0.1-bringup)"""
+    m = re.match(r'(\d{1,6})\.(\d{1,6})(?:\.(\d{1,6}))?(?:\.(\d{1,6}))?(?!\d)', v or '')
+    return tuple(int(x or 0) for x in m.groups()) if m else None
+
+
+def app_text(k):
+    return '.'.join(map(str, k[:3] if not k[3] else k))
+
+
+def read_firsts(repo):
+    """FIRSTS as {(what, name): first app version}: patch_format, patch_row, binding_key and patch_rule for what the patch table reader takes (nso_match.read_patch_table),
+    profile_schema for the first 8 bytes of a profile.bin (its magic and schema, the host's profile_rt.c reads one schema only); Problem when not well formed"""
+    p = Path(repo) / FIRSTS
+    lines = p.read_text(encoding='utf-8').split('\n') if p.is_file() else []
+    if not lines or lines[0] != FIRSTS_HEAD:
+        raise Problem(f'{FIRSTS}: no list of first app versions ("{FIRSTS_HEAD}" first)')
+    out = {}
+    for n, line in enumerate(lines[1:], 2):
+        if not line or line.startswith('#'):
+            continue
+        c = line.split('\t')
+        if len(c) != 3 or c[0] not in ('patch_format', 'patch_row', 'binding_key', 'patch_rule', 'profile_schema') or not c[1] or not APP.fullmatch(c[2]) or (c[0], c[1]) in out:
+            raise Problem(f'{FIRSTS}:{n}: not a row (patch_format, patch_row, binding_key, patch_rule or profile_schema, its name, the first app version X.Y.Z), or a second one')
+        out[(c[0], c[1])] = c[2]
+    return out
+
+
+def reader_knows(repo):
+    """What this tree's patch table reader takes, as (what, name): its format, its row kinds, the keys of a binding row and the rules a rule row names. Read
+    from the source (dm/tools/nso_match.py: PATCH_TABLE_FORMAT, BINDING_KEYS, PATCH_RULES, read_patch_table's kinds), so a new kind has its first app version
+    before a kit uses it"""
+    import ast
+    tree = ast.parse((Path(repo) / 'dm/tools/nso_match.py').read_text(encoding='utf-8'))
+    const = {t.id: n.value for n in tree.body if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'read_patch_table')
+    want = next(n.value for n in ast.walk(fn) if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'want' for t in n.targets))
+    kinds = ['binding'] + [ast.literal_eval(k) for k in want.keys]
+    return ({('patch_format', ast.literal_eval(const['PATCH_TABLE_FORMAT']))} | {('patch_row', k) for k in kinds}
+            | {('binding_key', k) for k in ast.literal_eval(const['BINDING_KEYS'])} | {('patch_rule', r) for r in ast.literal_eval(const['PATCH_RULES'])})
+
+
+def kit_holds(g, files):
+    """What of FIRSTS a kit's files hold, as (what, name): its patches.tsv's format, row kinds, binding keys and rules, and its profile.bin's form"""
+    out = set()
+    tables, profile = files.get(f'{KIT_GAMES}{g}/patches.tsv'), files.get(f'profiles/{g}.profile.bin')
+    first = True
+    for line in (tables or b'').decode('utf-8', 'replace').split('\n'):
+        if not line.strip() or line.startswith('#'):
+            continue
+        k, *c = line.split('\t')
+        if first:
+            if k != 'format' or not c:
+                raise Problem(f'{g}: its patches.tsv does not start with its format row')
+            out.add(('patch_format', c[0]))
+            first = False
+            continue
+        out.add(('patch_row', k))
+        if k == 'binding':
+            out |= {('binding_key', x.split('=', 1)[0]) for x in c}
+        elif k == 'rule' and c:
+            out.add(('patch_rule', c[0]))
+    if profile:
+        out.add(('profile_schema', profile[:8].hex()))
+    return out
+
+
+def min_app(version, holds, firsts, g=''):
+    """The minimum app version of a kit of a release of version: the highest of its line's first version (X.Y.0) and the first versions of what it holds. The line's,
+    not the release's, so a kit fix built on a later tree of the line still reaches every app of the line that reads it. Problem for what FIRSTS lacks"""
+    k = app_key(version)
+    if k is None:
+        raise Problem(f'{version}: no X.Y app version, so no line')
+    missing = sorted(holds - firsts.keys())
+    if missing:
+        raise Problem(f'{g + ": " if g else ""}{", ".join(w + " " + n for w, n in missing)}: not in {FIRSTS}, so no app version is known to read it: add its first app version')
+    return app_text(max([(k[0], k[1], 0, 0)] + [app_key(firsts[h]) for h in holds]))
+
+
+def check_min_app(repo, d, app, rows):
+    """What is wrong with the minimum app versions: from 0.2.0 on each manifest row names its kit's (min_app), none before; FIRSTS names exactly what the tree's reader
+    takes (and the profile forms); each kit holds only what FIRSTS names"""
+    firsts, out = read_firsts(repo), []
+    knows = reader_knows(repo)
+    reader = {h for h in firsts if h[0] != 'profile_schema'}
+    out += [f'{FIRSTS}: the patch table reader takes {w} {n}, which has no row: add its first app version' for w, n in sorted(knows - reader)]
+    out += [f'{FIRSTS}: {w} {n}, which the patch table reader does not take' for w, n in sorted(reader - knows)]
+    for g, row in rows.items():
+        m = row.get('min_app')
+        if (m is None) == has_baselines(app):
+            out.append(f'{g}: its manifest row has no minimum app version: run kits.py build again (nxKits writes it)' if m is None else
+                       f'{g}: its manifest row has a minimum app version, which a manifest of {app} has not (the tools of {app} read seven columns)')
+        if not has_baselines(app):
+            continue   # a 0.1.x manifest names none, and no 0.1 app reads one
+        try:
+            files = read_kit(Path(d) / row['file'])[1]
+        except Problem:
+            continue   # no kit, or not a zip: check_kit says so
+        try:
+            want = min_app(app, kit_holds(g, files), firsts, g)
+        except Problem as e:
+            out.append(str(e))
+            continue
+        if m is not None and m != want:
+            out.append(f'{g}: the manifest says minimum app version {m}, its kit {want}')
+    return out
+
+
+def min_apps(repo, d, version):
+    """Each kit's minimum app version in d (nxKits' kits, before its manifest): title ID, version, for nxKits to write the column"""
+    firsts = read_firsts(repo)
+    out = []
+    for z in sorted(Path(d).glob('kit-*.zip')):
+        g = z.name[4:20]
+        out.append(f'{g}\t{min_app(version, kit_holds(g, read_kit(z)[1]), firsts, g)}')
+    return out
+
+
 # ----- signing
 
 def openssl(*args):
@@ -870,7 +1169,7 @@ def mod_notes(repo, title, port):
 # ----- mod kits: a kit and the list
 
 def mod_entry(title, port):
-    return f'dm/games/{title}/mod_ports/{port}.tsv'
+    return f'{KIT_GAMES}{title}/mod_ports/{port}.tsv'
 
 
 def mod_kit_tsv(title, port, version, needs, recipe):

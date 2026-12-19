@@ -342,7 +342,7 @@ void vka_mem_waits(uint64_t *place_ns, uint64_t *place_bytes, uint64_t *place_n,
 uint64_t vka_mem_keep_last(void);   // vka_mem.c: bytes the resident keeper's last pass found missing, UINT64_MAX when none runs
 void vka_tex_new_split(uint64_t out[4]);   // vka_tex.c: that time's parts (prune, storage scan, image and memory) and the replay thread's major faults in it
 void vka_tex_new_stats(uint64_t *n, uint64_t *ns);   // vka_tex.c: new images and the time they took on the replay thread (with their first content), for "new images" below
-void vka_tex_first_stats(uint64_t out[5]); void vka_scratch_made(uint64_t *n, uint64_t *ns, uint64_t *ready); void vka_imem_made(uint64_t out[5]);   // vka_dev.c: staging blocks made, and the time; vka_imgmem.c: image memory allocations made; vka_tex.c: the first contents' protection, edges and batch time
+void vka_tex_first_stats(uint64_t out[9]); void vka_scratch_made(uint64_t *n, uint64_t *ns, uint64_t *ready); void vka_imem_made(uint64_t out[5]);   // vka_dev.c: staging blocks made, and the time; vka_imgmem.c: image memory allocations made; vka_tex.c: the first contents' protection, edges and batch time
 // The busiest threads of a long frame. A sampler thread (dm-lfthreads) reads every thread's run time (/proc/self/task/<tid>/schedstat, ns; else stat's utime + stime in
 // clock ticks) every DM_LONGFRAME_THREADS ms (250; 0 = off, restart) into a ring. A frame of at least 100 ms posts a request at its end; the sampler takes a fresh reading
 // and names the 3 threads that ran most since the newest reading older than the frame's start (the window is the frame plus at most one period, and the moment the sampler
@@ -422,8 +422,8 @@ static void *ts_main(void *a) {
     return NULL;
 }
 void mtl_frame_extra(uint64_t f, char *out, size_t n) {
-    static uint64_t proom, psub, penc, psave, ppw, ppl, pplb, ppln, pgv, pwr, pwo, pt, psc, pnn, pnns, pnsp[4], puq[5], pscn, pscns, pscr, pim[5]; static int init;
-    uint64_t nn = 0, nns = 0, nsp[4], uq[5], scn = 0, scns = 0, scr = 0, imm[5]; vka_tex_new_stats(&nn, &nns); vka_tex_new_split(nsp); vka_tex_first_stats(uq); vka_scratch_made(&scn, &scns, &scr); vka_imem_made(imm);
+    static uint64_t proom, psub, penc, psave, ppw, ppl, pplb, ppln, pgv, pwr, pwo, pt, psc, pnn, pnns, pnsp[4], puq[9], pscn, pscns, pscr, pim[5]; static int init;
+    uint64_t nn = 0, nns = 0, nsp[4], uq[9], scn = 0, scns = 0, scr = 0, imm[5]; vka_tex_new_stats(&nn, &nns); vka_tex_new_split(nsp); vka_tex_first_stats(uq); vka_scratch_made(&scn, &scns, &scr); vka_imem_made(imm);
     uint64_t room = 0, sub = 0, enc = vka_enc_waits(), save = 0, pw = 0, pl = 0, plb = 0, pln = 0, gv = 0, wr = 0, wo = 0, t = ts_now(), sc = vka_worker_sub_cpu(); vka_worker_waits(&room, &sub); vka_pso_waits(&save, &pw);
     vka_mem_waits(&pl, &plb, &pln, &gv, &wr, &wo);
     static int ts_on = -1; if (ts_on < 0) { ts_on = ts_period_ms() > 0; if (ts_on) { pthread_t th; if (pthread_create(&th, NULL, ts_main, NULL)) ts_on = 0; else pthread_detach(th); } }
@@ -431,12 +431,14 @@ void mtl_frame_extra(uint64_t f, char *out, size_t n) {
         uint64_t kl = vka_mem_keep_last(); char kp[48];
         if (kl == UINT64_MAX) snprintf(kp, sizeof kp, "off"); else snprintf(kp, sizeof kp, "%.1f MiB missing in its last pass", kl / 1048576.0);
         snprintf(out, n, "game waited for the replay worker %.1f, replay recording %.1f (its CPU %.1f), replay waited for the encoder %.1f, cache save %.1f, waited for prewarm %.1f; "
-                         "pool placement %.1f ms (%llu pools, %.1f MB), give-back %.1f ms, the pool table's lock waited for: replay %.1f, others %.1f; new images %llu, %.1f ms with their first content (pruning %.1f, storage scan %.1f, image and memory %.1f; %llu major faults on that thread (%llu minor); first content: write protection %.1f, edge hashes %.1f, upload batch %.1f); staging blocks made %llu (%.1f ms; %llu taken ready); image memory: dedicated %llu (%.1f MB, %.1f ms), blocks %llu (%.1f ms); the parallel deswizzle's wait %.1f; "
+                         "pool placement %.1f ms (%llu pools, %.1f MB), give-back %.1f ms, the pool table's lock waited for: replay %.1f, others %.1f; new images %llu, %.1f ms with their first content (pruning %.1f, storage scan %.1f, image and memory %.1f; %llu major faults on that thread (%llu minor); first content: write protection %.1f, edge hashes %.1f, upload batch %.1f; late edges %llu, %.2f ms wall, %.2f ms CPU, %llu major); staging blocks made %llu (%.1f ms; %llu taken ready); image memory: dedicated %llu (%.1f MB, %.1f ms), blocks %llu (%.1f ms); the parallel deswizzle's wait %.1f; "
                          "resident keeper %s",
                  (room - proom) / 1e6, (sub - psub) / 1e6, (sc - psc) / 1e6, (enc - penc) / 1e6, (save - psave) / 1e6, (pw - ppw) / 1e6,
                  (pl - ppl) / 1e6, (unsigned long long)(pln - ppln), (plb - pplb) / 1048576.0, (gv - pgv) / 1e6, (wr - pwr) / 1e6, (wo - pwo) / 1e6,
                  (unsigned long long)(nn - pnn), (nns - pnns) / 1e6, (nsp[0] - pnsp[0]) / 1e6, (nsp[1] - pnsp[1]) / 1e6, (nsp[2] - pnsp[2]) / 1e6, (unsigned long long)(nsp[3] - pnsp[3]), (unsigned long long)(uq[3] - puq[3]),
-                 (uq[0] - puq[0]) / 1e6, (uq[1] - puq[1]) / 1e6, (uq[2] - puq[2]) / 1e6, (unsigned long long)(scn - pscn), (scns - pscns) / 1e6, (unsigned long long)(scr - pscr), (unsigned long long)(imm[0] - pim[0]), (imm[1] - pim[1]) / 1048576.0, (imm[2] - pim[2]) / 1e6, (unsigned long long)(imm[3] - pim[3]), (imm[4] - pim[4]) / 1e6, (uq[4] - puq[4]) / 1e6, kp);
+                 (uq[0] - puq[0]) / 1e6, (uq[1] - puq[1]) / 1e6, (uq[2] - puq[2]) / 1e6,
+                 (unsigned long long)(uq[5] - puq[5]), (uq[6] - puq[6]) / 1e6, (uq[7] - puq[7]) / 1e3, (unsigned long long)(uq[8] - puq[8]),
+                 (unsigned long long)(scn - pscn), (scns - pscns) / 1e6, (unsigned long long)(scr - pscr), (unsigned long long)(imm[0] - pim[0]), (imm[1] - pim[1]) / 1048576.0, (imm[2] - pim[2]) / 1e6, (unsigned long long)(imm[3] - pim[3]), (imm[4] - pim[4]) / 1e6, (uq[4] - puq[4]) / 1e6, kp);
         if (ts_on && t - pt >= 100000000ull) {   // a long frame: the sampler names its busiest threads (read back at print time, mtl_gpu_extra)
             pthread_mutex_lock(&g_tsmu);
             int q = (int)(f % TS_REQ); g_tsq[q].f = f; g_tsq[q].since = pt; g_tsq[q].state = 1; g_tsq[q].s[0] = 0;

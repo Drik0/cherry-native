@@ -7,7 +7,8 @@
 #include "vk_android.h"
 
 static uint64_t g_win_t0, g_base_n, g_out_n, g_base_ns_sum, g_last_base, g_log_t;   // present thread only
-static _Atomic uint32_t g_pub_base, g_pub_out, g_pub_ft;   // published: fps x 100, fps x 100, frame time in µs
+static _Atomic uint64_t g_pub_rates;   // game (high) and presented (low) FPS x 100 from the same interval
+static _Atomic uint32_t g_pub_ft;      // frame time in µs
 static _Atomic uint64_t g_pub_t;                          // when they were published (now_ns)
 static _Atomic int g_fg_state, g_fg_mult;                 // frame generation: 0 off, 1 generating, 2 on but not generating (warming up, paced out), -1 unavailable; frames per game frame
 
@@ -25,8 +26,8 @@ void vka_fps_note(int shown, int generated) {
     uint64_t dt = t - g_win_t0;
     if (dt < 1000000000ull) return;
     double s = dt / 1e9;
-    atomic_store(&g_pub_base, (uint32_t)(g_base_n / s * 100 + 0.5));
-    atomic_store(&g_pub_out, (uint32_t)(g_out_n / s * 100 + 0.5));
+    uint32_t base = (uint32_t)(g_base_n / s * 100 + 0.5), out = (uint32_t)(g_out_n / s * 100 + 0.5);
+    atomic_store(&g_pub_rates, ((uint64_t)base << 32) | out);
     atomic_store(&g_pub_ft, g_base_n ? (uint32_t)(g_base_ns_sum / g_base_n / 1000) : 0);
     atomic_store(&g_pub_t, t);
     if (t - g_log_t >= 15000000000ull) {
@@ -48,16 +49,19 @@ static float gpu_ms(void) {
 }
 
 int nxhost_fps(float *out, int n) {
-    float v[6];
+    float v[7];
     uint64_t t = atomic_load(&g_pub_t);
-    int fresh = t && now_ns() - t < 2500000000ull;   // no present for 2.5 s (a load, the app in the background): nothing to show
-    v[0] = fresh ? atomic_load(&g_pub_base) / 100.0f : 0;
-    v[1] = fresh ? atomic_load(&g_pub_out) / 100.0f : 0;
+    uint64_t age = now_ns() - t;
+    int fresh = t && age < 2500000000ull;   // no present for 2.5 s (a load, the app in the background): nothing to show
+    uint64_t rates = fresh ? atomic_load(&g_pub_rates) : 0;
+    v[0] = (rates >> 32) / 100.0f;
+    v[1] = (uint32_t)rates / 100.0f;
     v[2] = fresh ? atomic_load(&g_pub_ft) / 1000.0f : 0;
     v[3] = (float)atomic_load(&g_fg_state);
     v[4] = (float)atomic_load(&g_fg_mult);
     v[5] = fresh && n > 5 ? gpu_ms() : -1;
-    for (int i = 0; i < n && i < 6; i++) out[i] = v[i];
+    v[6] = fresh ? age / 1000000.0f : -1;   // lower-screen samples must postdate a pause
+    for (int i = 0; i < n && i < 7; i++) out[i] = v[i];
     return fresh;
 }
 #endif

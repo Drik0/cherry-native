@@ -78,7 +78,7 @@ static void samples_xy(int s, uint32_t *sx, uint32_t *sy) {
 // decodes as its error colour (magenta clothes)
 // Yoshi's Crafted World ships its streamed textures pre-swizzled in the 64 KB tile shapes below (sparse_tile_h): a 384×384 DXT5 level is 32 GOBs × two 8-GOB block rows (0x40000 bytes, 16-GOB blocks
 // gave 0x30000), a 1350×270 BGRA8 one 88 GOBs × three 16-GOB block rows. UE sizes its upload buffer from the host's layout, and the larger level data overran it into the heap
-enum { SPARSE_TILE = 0x10000 };
+enum { SPARSE_TILE = 0x10000, NVN_TEX_ONE_GOB = 0x2000 };
 static int sparse_of(const nvn_texdesc *d) { return (d->flags & 0x20) && !(d->flags & 0x50) && d->target != 10; }
 // A sparse 2D texture without a packaged layout whose level 0 is at least one tile wide and high takes the block height of its 64 KB tile instead of the automatic one: the tile's shape in blocks is the standard one,
 // 256×256 / 256×128 / 128×128 / 128×64 / 64×64 blocks for 1 / 2 / 4 / 8 / 16 bytes per block, so its rows make a block height of 32 / 16 / 16 / 8 / 8 GOBs
@@ -181,6 +181,12 @@ void nvn_tex_layout(const nvn_texdesc *d, nvn_texlayout *o) {
         uint64_t one = layer_bytes(d, dpl, layered, w, h, z, 0, 0, t);
         if (one != ls) { tileH = tileD = 0; ls = one; }
     }
+    // 0x2000 (Switch 2; the name is ours): 1-GOB blocks, whatever the padding. The Witcher 3 Remastered sets it for the textures it streams already tiled out of texture.cache: its
+    // 308x444 BC3 card portrait takes 143,360 bytes there (20 x 14 GOBs; the automatic 16-GOB blocks give 163,840) and a 2048x2048 ASTC 6x6 one with 12 levels 2,551,296. Power-of-two
+    // textures take the same bytes either way but not in the same order (unlike MINIMAL_LAYOUT, which keeps the automatic blocks there): read with them, the HUD, minimap and logos came out shuffled
+    if ((d->flags & NVN_TEX_ONE_GOB) && !d->pkg_layout && !sparse_of(d) && (tileH || tileD)) {
+        tileH = tileD = 0; ls = layer_bytes(d, dpl, layered, w, h, z, 0, 0, t);
+    }
     o->tileH = tileH; o->tileD = tileD;
     o->layer_size = ls;
     o->size = layered ? ls * z : ls;
@@ -223,7 +229,7 @@ int nvn_tex_block_alias(const void *rt_mem, const nvn_texdesc *rt, const nvn_tex
                         const void *bc_mem, const nvn_texdesc *bc, const nvn_texlayout *bl) {
     if (!rt_mem || rt_mem != bc_mem || rt->target != bc->target || (rt->target != 1 && rt->target != 4)) return 0;
     // Plain block-linear colour storage, allowing MINIMAL_LAYOUT when its resolved tiling agrees.
-    if (((rt->flags | bc->flags) & ~0x200) || rt->samples > 1 || bc->samples > 1 ||
+    if (((rt->flags | bc->flags) & ~(0x200 | NVN_TEX_ONE_GOB)) || rt->samples > 1 || bc->samples > 1 ||
         !rl->size || rl->size != bl->size || rl->layer_size != bl->layer_size || rl->layers != bl->layers ||
         rl->tileH != bl->tileH || rl->tileD != bl->tileD || packaged_width_log2(rt) != packaged_width_log2(bc)) return 0;
     fmt_t r = fmt_of(rt->format), b = fmt_of(bc->format);
@@ -293,4 +299,21 @@ int nvn_tbuf_rows(uint64_t n, uint32_t bpb, uint32_t align, uint32_t *w, uint32_
     uint64_t r = (uint64_t)*w * bpb; r = (r + align - 1) / align * align;
     *row = (uint32_t)r;
     return *h == 1 || r == (uint64_t)NVN_TBUF_ROW * bpb;   // several rows must lie back to back, as the wrapped address assumes
+}
+
+// 350, from nxnative (boot / world-load out-of-memory in ELDEN RING; every NVN2 game that sorts its pools by storage class)
+// NVN storage class (NVNstorageClass): the GPU page-table storage kind with bit 8 (0x100) set.
+// 0x100 is NVN_STORAGE_CLASS_BUFFER (pitch-linear: BUFFER target, LINEAR and LINEAR_RENDER_TARGET).
+// On Maxwell (NVN1, nvn2 == 0), pitch-linear (0x100) and non-compressible block-linear (0x1FE = 0x100 | NV_MMU_PTE_KIND_GENERIC_16BX2) are separate storage classes.
+// On Ampere (NVN2 / Switch 2, nvn2 != 0), Turing/Ampere unified pitch and non-compressible block-linear into generic memory (NVN_STORAGE_CLASS_BUFFER = 0x100):
+// ELDEN RING Tarnished Edition routes storage class 0x100 to its 2176 MB main pool and everything else (other than the probe class) to dedicated COMPRESSIBLE pools (main+0x2eec11c);
+// separating non-compressible block-linear from 0x100 on NVN2 left the 2176 MB pool unused and overflowed the 512 MB fallback pool on world load.
+// Compressible textures (NVN_TEXTURE_FLAGS_COMPRESSIBLE) take distinct classes by depth/stencil format or color bytes-per-block and sample count.
+int nvn_tex_storage_class(const nvn_texdesc *d, int nvn2) {
+    if (d->target == 0xA || (d->flags & 0x50)) return 0x100;   // NVN_STORAGE_CLASS_BUFFER (BUFFER target, LINEAR, LINEAR_RENDER_TARGET)
+    if (!(d->flags & 0x8)) return nvn2 ? 0x100 : 0x1FE;        // Ampere NVN2 unifies non-compressible with 0x100; Maxwell NVN1 uses GENERIC_16BX2 (0x1FE)
+    int ms = d->samples >= 8 ? 3 : d->samples >= 4 ? 2 : d->samples >= 2 ? 1 : 0;
+    if (d->format >= 0x31 && d->format <= 0x36) return 0x120 + (d->format - 0x31) * 4 + ms;
+    int bpb = fmt_of(d->format).bpb;
+    return 0x140 + (bpb & 0x1F) * 4 + ms;
 }

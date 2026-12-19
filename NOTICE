@@ -15,6 +15,8 @@ Parts taken from or written after other projects:
 - Asterwake 1.0.12 (GPL-3.0): code ported literally: the resident keeper (dm/gfx/vk_android/vka_reskeep.h and the "Resident keeper"
   block of vka_mem.c, DM_MEM_KEEP) and the AYN Thor options of the Ocarina of Time profile (dm/games/0400486024DEC000/game.tsv); its
   defaults for DM_VK_UNPLACE_SPARSE, DM_VK_IMG_UPDATE_MS, DM_MEM_FILEBACK_KEEP_MB and the texture pool cooling.
+- Elden Native 0.26 (0xm3trix/elden-native, MIT, based on Banana Native): ELDEN RING's output and scene size, 60 fps timing, cutscene guard, render pass,
+  foliage and fog corrections (dm/host/elden_patch.h, dm/gfx/vk_android/vka_er_*.h, the DM_ER_* code) and the NVN2 tessellation modes (vka_tess.h).
 - Anka Native (EddizEge/AnkaNative @ b2c0f4c, MIT): ground plants and stones (dm/host/detail.h, the detail block of dm/host/hle_fs.c) and the compute gmem merge (dm/gfx/vk_android/vka_gmem_merge.c/.h).
 
 

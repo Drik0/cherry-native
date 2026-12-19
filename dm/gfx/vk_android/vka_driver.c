@@ -131,7 +131,7 @@ static void *driver_open(void) {
     char b[128]; snprintf(b, sizeof b, "%.*s", (int)(dir + strlen(dir) - 1 - base), base);
     set_tag(b[0] ? b : name);
     snprintf(g_dir, sizeof g_dir, "%s", dir); snprintf(g_name, sizeof g_name, "%s", name);
-    VLOGQ(dev, "custom GPU driver: %s%s (hooks in %s), pipeline cache vk_pipelines-%s" VKA_PCACHE_GEN ".bin", dir, name, hook, g_tag);
+    VLOGQ(dev, "custom GPU driver: %s%s (hooks in %s), pipeline cache tag %s", dir, name, hook, g_tag);
     return lib;
 }
 #endif

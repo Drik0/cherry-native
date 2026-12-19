@@ -25,7 +25,8 @@
 #define DMSH_C0_SSBO_SLOTS 16            // storage buffer slots of a stage's table
 #define DMSH_C0_SSBO_VS 0x110            // vertex stage storage buffer table: slot r at 0x110 + 0x10 r
 #define DMSH_C0_SSBO_CS 0x310            // compute stage storage buffer table
-#define DMSH_C0_SSBO_GS 0x410            // geometry stage storage buffer table (NieR:Automata); the hull and domain stages' bases were never seen
+#define DMSH_C0_SSBO_DS 0x310            // domain (tessellation evaluation) stage storage buffer table (ELDEN RING Tarnished Edition: c0 0x310..0x340; the Maxwell stride VS 0x110 / (HS 0x210) / DS 0x310 / GS 0x410 / PS 0x510, as CS since each stage has its own c0; BananaNative PR #959, 350); the hull stage's base was never seen
+#define DMSH_C0_SSBO_GS 0x410            // geometry stage storage buffer table (NieR:Automata)
 #define DMSH_C0_SSBO_PS 0x510            // pixel stage storage buffer table
 #define DMSH_C0_SSBO_TS 0x670            // NVN2 task stage storage buffer table (Mario Kart World 1.8.0's task programs read 0x670 / 0x680; after azmasm/switch2mac, MIT)
 #define DMSH_C0_SSBO_MS 0x770            // NVN2 mesh stage storage buffer table (its mesh programs read 0x770 .. 0x7b0)
@@ -38,6 +39,9 @@
 // compute's c0 push region there); one block for the graphics stages, one for compute
 #define DMSH_PUSH_BANK 24
 #define DMSH_PUSH_SIZE 0x100             // bytes of a block
+// Each group (graphics, compute) has eight blocks: block b is pushed with that block number and read as bank c[DMSH_PUSH_BANK + b], which the translator maps to
+// c[24] + b * DMSH_PUSH_SIZE (InstEmitAmpere.cs APushBlock). The game chooses the blocks (PRAGMATA 1, 2 and 5; Resident Evil 4; Cyberpunk 2077 7)
+#define DMSH_PUSH_BLOCKS 8
 #define DMSH_C0_POINT_SIZE 0x610         // graphics stages: the largest point size, to which GLSLC clamps a shader-written gl_PointSize (Super Mario Odyssey's point sprites)
 #define DMSH_C0_SAMPLE_TABLE 0x620       // pixel stage: GLSLC's sample position table, one byte per (pixel of the location grid, sample): x and y in 1/16 pixel, low and high nibble
 #define DMSH_C0_SAMPLE_BYTES 16          // bytes of that table
@@ -64,6 +68,7 @@
 #define DMSH_KIND_SAMP_UBO "samp_ubo"    // bindless: the sampler handle is in uniform slot reg at byte off
 #define DMSH_KIND_TEX_C2A "tex_c2a"      // an array of c2 handles the shader indexes at run time: element k = the texture whose c2 word lies at off + 8 k
 #define DMSH_KIND_SAMP_C2A "samp_c2a"    // the same for samplers
+#define DMSH_KIND_IMG_POOL "img_pool"    // the shader images of the texture pool, indexed by the handle's texture ID (an image handle picked at run time); the Vulkan replay only here (upstream's name)
 #define DMSH_KIND_TEX_POOL "tex_pool"    // the game's texture pool, indexed by the handle's texture ID (a handle traced to no slot; dmsh_build.py pool_arrays): elem = the element type
 #define DMSH_KIND_SAMP_POOL "samp_pool"  // the sampler pool, indexed by the handle's sampler ID
 #define DMSH_KIND_BORDER "border"        // the shader's border colour block (dmsh_build.py border_emu): a mask of the samplers to correct, then each one's factors

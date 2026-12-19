@@ -115,7 +115,7 @@ public final class CheatsBridge {
         if (gameDir == null || gameDir.isEmpty()) return java.util.Collections.emptyList();
         File game = new File(gameDir);
         try {
-            return dev.peanuts.mods.ModRuntime.cheatsDirs(game.isDirectory() ? game : game.getParentFile(), titleId, packDir == null || packDir.isEmpty() ? null : new File(packDir));
+            return dev.peanuts.mods.ModRuntime.cheatsDirs(dev.peanuts.build.NspDirect.gameHome(game), titleId, packDir == null || packDir.isEmpty() ? null : new File(packDir));
         } catch (RuntimeException e) {
             return java.util.Collections.emptyList();
         }
@@ -169,6 +169,14 @@ public final class CheatsBridge {
 
     /** The game's old Cheats switch (Game settings › Cheats, Experimental), kept for {@link #wanted}'s first look */
     public static boolean master(Context c, String titleId) { return Prefs.of(c).getBoolean(Prefs.gameKey("cheats", titleId), false); }
+
+    /** The app's own cheats on or off (Prefs.cheats' switch), where {@link #wanted} reads it after its first look */
+    static void app(Context c, String titleId, boolean on) {
+        try { CheatSources.appEnabled(folder(c, titleId), on); } catch (IOException | RuntimeException e) { android.util.Log.w("peanuts", "cheats: " + titleId + ": the switch was not kept: " + e); }
+    }
+
+    /** The game's name in its profile, else null: what the mod search asks for (the list's own name may be the player's) */
+    public static String name(String titleId) { Profile p = Profile.of(titleId); return p == null ? null : p.name; }
 
     // ---- The row and its sheet ----
 

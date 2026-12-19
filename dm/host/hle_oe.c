@@ -117,6 +117,8 @@ HLE_FORCE("_ZN2nn2oe15EnableRecordingEv", "video recording switch; the host has 
 //   aborts when it gets 0 (The Legend of Zelda: Breath of the Wild 1.9.0); SDK 16 did not check. Report a fixed non-zero ID, used only as an identifier
 HLE_FORCE("_ZN2nn6applet23GetAppletResourceUserIdEv", "applet resource user ID; the host returns a fixed non-zero value", uint64_t, h_applet_Aruid, void) { return 0x80; }
 // Launch parameter (present only when another program launched this one with one; returns bool): the host never passes one
+// The SDK otherwise queries the application proxy, which the host does not open (null read at startup, Super Mario Party Jamboree + Jamboree TV). No TensorRT runtime is provided
+HLE_FORCE("_ZN2nn2oe19IsTensorRtSupportedEv", "TensorRT unavailable on the host", unsigned, h_oe_TensorRt, void) { return 0; }
 HLE_FORCE("_ZN2nn2oe21TryPopLaunchParameterEPmPvm", "launch parameter: none", unsigned, h_oe_PopLaunchParam, size_t *out, void *buf, size_t n) { (void)buf; (void)n; if (out) *out = 0; return 0; }
 // Tears of the Kingdom (SDK 20.5.22): the index of the program that launched this one in a multi-program application. The SDK asks the applet proxy, which the host never opens
 // (null read in applet::GetPreviousProgramIndex right after the window setup); -1 = launched from the home menu
@@ -267,6 +269,15 @@ HLE_FORCE("_ZN2nn2gs3sdk26SetGraphicsFrameLengthModeENS1_23GraphicsFrameLengthMo
 }
 HLE_FORCE("_ZN2nn2oe27GetDefaultDisplayResolutionEPiS1_", "default display resolution: 1920x1080 docked, 1280x720 handheld", void, h_oe_DefRes, int *w, int *h) {
     int con = opmode() == 1; if (w) *w = con ? 1920 : 1280; if (h) *h = con ? 1080 : 720;
+    // DM_OE_WIDE_RES=1 (experimental, restart; off by default): with a picture wider than 16:9 (DM_VK_PICTURE_ASPECT, the launcher's Aspect ratio), the width the game is told
+    // follows that shape, the height kept (2400x1080 for 20:9 docked). An engine that sizes its scene and camera from this resolution then draws the screen's shape itself
+    // (Hor+), with no per-game camera gate (oot_wide.c / dkb_wide.c). A game that keeps 16:9 targets ignores it; one whose UI assumes 1920 wide may place it off. Not yet
+    // verified on any game (350: to try on RE Engine and REDengine titles, which support wide screens on other platforms)
+    static int wide = -1; static int aw, ah;
+    if (wide < 0) { const char *e = getenv("DM_OE_WIDE_RES"), *pa = getenv("DM_VK_PICTURE_ASPECT");
+        wide = e && *e == '1' && pa && sscanf(pa, "%d:%d", &aw, &ah) == 2 && aw > 0 && ah > 0 && (double)aw / ah > 16.0 / 9.0 + 0.02;
+        if (wide) LOG("oe: default display resolution follows the picture's shape %d:%d (DM_OE_WIDE_RES=1, experimental)", aw, ah); }
+    if (wide && w && h) *w = (int)(((long)*h * aw / ah + 7) & ~7L);
 }
 HLE_FORCE("_ZN2nn2oe38GetDefaultDisplayResolutionChangeEventEPNS_2os11SystemEventE", "default display resolution change event: signalled when the operation mode changes",
           void, h_oe_DefResEv, void *ev) {

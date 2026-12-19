@@ -40,7 +40,16 @@ class UpscalerStretch(unittest.TestCase):
         src = (JAVA / 'GameUpscaler.java').read_text(encoding='utf-8')
         body = src[src.index('static List<String> lines(Context c, String titleId)'):]
         body = body[:body.index('\n    }\n')]
-        self.assertIn('DlssTune.presentScaleLine(m)', body.split('if (Prefs.dlssGame(titleId))', 1)[1])
+        normal = body.split('if (Prefs.dlssGame(titleId))', 1)[1]
+        self.assertIn('"DM_VK_NDSR=" + NDSR[m]', normal)
+        self.assertIn('DlssTune.screenLines(DlssTune.screen(storedScreen(c, titleId), m), s)', normal)
+        panel = (JAVA / 'SidePanel.java').read_text()
+        self.assertIn('\n        GameUpscaler.screenRows(', panel)
+        resolution = panel.split('private void resolutionRow() {', 1)[1].split('note(now ?', 1)[0]
+        self.assertLess(resolution.index('if (p == null || p.modes() == null)'), resolution.index('p.renderCfg()'))
+        self.assertEqual(resolution.count('if (now) applyResolution(p);'), 4)
+        self.assertNotIn('p.resolutionLive(Prefs.gameWindow', panel)
+        self.assertIn('\n        int sc = GameUpscaler.screen(a, id);', (JAVA / 'GameSettings.java').read_text())
 
 
 @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'no JDK')

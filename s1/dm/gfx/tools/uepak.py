@@ -179,7 +179,7 @@ def magic_back(f):
     """(how far from the end the footer's magic is, the pak version): a legacy footer is the last 0x2d bytes (magic 0x2c from the end); version 11's magic is 0xc8 from the end in
     Octopath Traveler 0 (UE5) and 0xcc in Unreal Engine 4.27 (DRAGON QUEST VII Reimagined: five whole 32-byte compression method names after the SHA-1)"""
     size = f.seek(0, 2)
-    for back, foot in ((0x2c, 0x2d), (0xc8, 0xc8 + 21), (0xcc, 0xcc + 21), (0xcd, 0xcd + 21)):   # PEANUTS: 0xcd, version 9
+    for back, foot in ((0x2c, 0x2d), (0xc8, 0xc8 + 21), (0xcc, 0xcc + 21), (0xcd, 0xcd + 21), (0xac, 0xac + 21)):   # PEANUTS: version 9 at 0xcd; version 8 with four methods at 0xac
         if size < foot: continue   # shorter than this footer
         f.seek(-back, 2); m, ver = struct.unpack('<II', f.read(8))
         if m == PAK_MAGIC: return back, ver
@@ -192,7 +192,7 @@ def footer(f):
     """(encrypted index, index offset, index size, compression method names by number from 1, version); ValueError when the index does not lie inside the file"""
     back, ver = magic_back(f)
     # PEANUTS(upstream-candidate): v5, v6 and v7 use the legacy footer.
-    if ver in (4, 5, 6, 7, 11, 12) and (ver in (4, 5, 6, 7)) != (back == 0x2c) or ver == 8 and back == 0x2c or (ver == 9) != (back == 0xcd): raise ValueError(f'a version {ver} pak footer with its magic {back:#x} bytes from the end, where that version has none')   # PEANUTS: version 9 only at 0xcd
+    if ver in (4, 5, 6, 7, 11, 12) and (ver in (4, 5, 6, 7)) != (back == 0x2c) or ver == 8 and back == 0x2c or (ver == 9) != (back == 0xcd) or back == 0xac and ver != 8: raise ValueError(f'a version {ver} pak footer with its magic {back:#x} bytes from the end, where that version has none')   # PEANUTS: version 9 only at 0xcd
     if ver in (4, 5, 6, 7):
         f.seek(-0x2d, 2); ft = f.read(0x2d); ioff, isz = struct.unpack_from('<QQ', ft, 9)
         enc, methods = ft[0], [LEGACY_METHODS.get(i, f'flags {i}') for i in range(1, 8)]
@@ -201,7 +201,7 @@ def footer(f):
         f.seek(-(back + 21), 2); ft = f.read(back + 21); k = 21
         ioff, isz = struct.unpack_from('<QQ', ft, k + 8)
         n0 = k + 44 + (ver == 9)   # PEANUTS: version 9's frozen flag (ft[k + 44]) comes before the names
-        enc, methods = ft[k - 1], [ft[n0 + 32 * i:n0 + 32 + 32 * i].rstrip(b'\0').decode('latin1') for i in range(5)]
+        enc, methods = ft[k - 1], [ft[n0 + 32 * i:n0 + 32 + 32 * i].rstrip(b'\0').decode('latin1') for i in range(4 if back == 0xac else 5)]  # PEANUTS: early version 8 has four compression slots
     if ioff + isz > f.seek(0, 2): raise ValueError(f'the index ({isz:#x} bytes at {ioff:#x}) runs past the end of the pak')
     return enc, ioff, isz, methods, ver
 
@@ -353,10 +353,11 @@ class Pak:
             return
         if self.version in LEGACY:   # one FPakEntry per file, kept as parsed
             self.files = {}
+            compact = self.version == 8 and len(self.methods) == 4   # PEANUTS: early version 8 serializes the compression index as one byte
             for _ in range(self.count):
-                name = r.fstr(); off, size, raw, meth = r.take('<qqqi'); r.raw(20)
+                name = r.fstr(); off, size, raw, meth = r.take('<qqqB' if compact else '<qqqi'); r.raw(20)   # PEANUTS: early version 8
                 blocks = [r.take('<qq') for _ in range(r.take('<i'))] if meth else []
-                e, bsz = r.take('<BI'); head = 53 + (4 + 16 * len(blocks) if meth else 0)
+                e, bsz = r.take('<BI'); head = (50 if compact else 53) + (4 + 16 * len(blocks) if meth else 0)   # PEANUTS: early version 8
                 if self.version < 5: blocks = [(s - off, t - s) for s, t in blocks]
                 else: blocks = [(s, t - s) for s, t in blocks]
                 self.files[name] = dict(off=off, raw=raw, size=size, method=(LEGACY_METHODS.get(meth, f'flags {meth}') if self.version < 8 else self.methods[meth - 1] if 0 < meth <= len(self.methods) else f'method {meth}') if meth else '', encrypted=e, block_size=bsz, blocks=blocks or [(head, size)])
@@ -403,6 +404,7 @@ class Pak:
         bad = (zlib.error,)   # a block its decoder refuses
         if e['method'] == 'Zlib': decode = zlib_block
         elif e['method'] == 'LZ4': import lz4.block; decode = lambda b, k: lz4.block.decompress(b, uncompressed_size=lz4_raw(b, k, path)); bad = (lz4.block.LZ4BlockError,)
+        elif e['method'].lower() == 'zstd': decode = zstd_block; bad = (zstd_mod().ZstdError,)
         elif not decode: raise ValueError(f'{path} is {e["method"]}-compressed in the pak')
         out, left = [], e['raw']
         for i, (s, n) in enumerate(e['blocks']):
@@ -418,6 +420,19 @@ def zlib_block(b, k):
     import zlib
     z = zlib.decompressobj(); out = z.decompress(b, max(k, 1))   # (a max_length of 0 means no limit)
     if not z.eof: raise zlib.error(f'the stream does not end within its {k:#x} raw bytes')
+    return out
+
+def zstd_mod():
+    """The zstd module: compression.zstd from Python 3.14, its backport before (pip install backports.zstd)"""
+    try: from compression import zstd
+    except ImportError: from backports import zstd
+    return zstd
+
+def zstd_block(b, k):
+    """A Zstd block of k raw bytes: inflated no further than k, short when the stream ends early"""
+    z = zstd_mod()
+    d = z.ZstdDecompressor(); out = d.decompress(b, max_length=max(k, 1))
+    if not d.eof: raise z.ZstdError(f'the stream does not end within its {k:#x} raw bytes')
     return out
 
 def archive(b, what='shader code archive') -> dict:
@@ -710,15 +725,29 @@ def mount_order(path):
     m = re.search(r'(?:_(\d+))?_P\.utoc$', os.path.basename(path), re.IGNORECASE)
     return (1, int(m.group(1) or 0), path) if m else (0, 0, path)
 
-def io_tocs(romfs):
+def container_key(keys, toc):
+    """The AES key of an encrypted IoStore container: the key that opens the pak beside it (<name>.pak, whose index the game encrypts with the same key), else the first key keys has found,
+    else None. The same rule as shader_split.py ue_legacy_jobs (DRAGON BALL Sparking! ZERO); DRAGON QUEST MONSTERS: The Withered World keeps both of its shader libraries in such a container"""
+    beside = toc[:-len('.utoc')] + '.pak'
+    try: k = keys(beside) if os.path.exists(beside) else None
+    except (OSError, ValueError, struct.error): k = None
+    return k or next(iter(keys.found), None)
+
+def io_tocs(romfs, keys=None):
     """Every IoStore container under the RomFS, in mount order (mount_order): the base game's, then its patch chunks. A shader library's groups may live in any of them. TOC metadata needs no
-    key; Toc.read refuses encrypted data when a selected library or group would have to be read"""
+    key; with keys (the game's Keys) an encrypted container is opened with container_key's key; Toc.read refuses encrypted data without one when a selected library or group would have to be read"""
     out = []
     for dp, _, fs in os.walk(romfs):
         for f in fs:
             if not f.endswith('.utoc'): continue
-            try: out.append(Toc(os.path.join(dp, f)))
-            except (OSError, ValueError, struct.error): pass
+            p = os.path.join(dp, f)
+            try: t = Toc(p)
+            except (OSError, ValueError, struct.error): continue
+            k = container_key(keys, p) if t.encrypted and keys is not None else None
+            if k:
+                try: t = Toc(p, k)
+                except (OSError, ValueError, struct.error): pass
+            out.append(t)
     return sorted(out, key=lambda t: mount_order(t.path))
 
 def io_shader_tocs(romfs):
@@ -754,9 +783,9 @@ def inline_shaders(path, key=None):
     None: the pak names no shader archive, cooked export or global shader cache (including empty paks and movie paks)."""
     # PEANUTS: Movie-only and empty paks can have no shader payload.
     with open(path, 'rb') as f:
-        enc, ioff, isz, _, ver = footer(f)
+        enc, ioff, isz, methods, ver = footer(f)   # PEANUTS: early version 8 has four compression slots
         # PEANUTS: a version 9 pak (UE 4.25: One Piece Odyssey) may keep its shaders in shader code archives, which its index names (UTF-8 names, or UTF-16 in a frozen index)
-        if ver == 9 and not enc:
+        if (ver == 9 or ver == 8 and len(methods) == 4) and not enc:   # PEANUTS: early version 8 shader archives
             d = read_range(f, ioff, isz, path)
             if USB_A in d or USB_W in d: return False
             if b'.uexp\0' in d or '.uexp\0'.encode('utf-16-le') in d: return True
@@ -810,7 +839,7 @@ def job(romfs, main_nso, work, decode=None, pak_decode=None):   # PEANUTS: pak_d
     Oodle-compressed, two layers, so they need decode (OodleHost: the game's decoder over a pipe) rather than the job"""
     os.makedirs(os.path.join(work, 'archives'), exist_ok=True)
     keys = Keys([main_nso]); listing, recs = [], []
-    tocs = io_tocs(romfs)
+    tocs = io_tocs(romfs, keys)   # an encrypted container with the key of the pak beside it (container_key)
     libs = [t for t in tocs if t.of_type(IO_SHADER_LIBRARY)]
     if libs and not decode: raise ValueError(f'{libs[0].path}: IoStore shader libraries need the game\'s decoder (decode)')
     names = archive_names(romfs)

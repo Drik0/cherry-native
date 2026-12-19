@@ -541,6 +541,7 @@ if (nxPackEngine == 'native') {
         dependsOn xlateCheck
         from(new File(stage, 'lib')) { include 'libpython3.14.so', 'libnxpack.so', 'libzbicdec.so', 'libcra.so', 'libdmsh_xlate.so', 'libSPIRV-Tools-shared.so' }
         from(new File(stage, 'lib')) { include 'libdmsh_xlate_s1.so', 'libdmsh_spvn.so', 'libdmsh_rwspin.so', 'libunoodle.so' }   // 297 S1
+        from(new File(stage, 'lib')) { include 'liber_dcx.so' }   // 350: the split's Kraken decoder for FromSoftware's DCX shader archives (shader_split.py kraken_dcx)
         into nxPack.map { it.dir('jni/arm64-v8a') }
     }
     def pyZip = tasks.register('nxPackPython', Zip) {

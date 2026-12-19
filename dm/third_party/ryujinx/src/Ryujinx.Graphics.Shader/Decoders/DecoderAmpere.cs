@@ -146,7 +146,8 @@ namespace Ryujinx.Graphics.Shader.Decoders
                                 succBlock.Predecessors.Add(currBlock);
                             }
 
-                            if (!IsUnconditionalAmpere(last) && !(jumpCall && last.Pred == RegisterConsts.PredicateTrueIndex && !last.PredInv))
+                            // nxnative 3100a2a0d: a block cut at an already decoded block on a non-branch instruction keeps its fall-through edge
+                            if (!IsUnconditionalBranch(ref lastOp) && !(jumpCall && last.Pred == RegisterConsts.PredicateTrueIndex && !last.PredInv))
                             {
                                 Block succBlock = GetBlock(currBlock.EndAddress);
                                 currBlock.Successors.Insert(0, succBlock);

@@ -35,6 +35,27 @@ def bundle(resources, compressed=True, version=3):
 
 
 class Bnd2(unittest.TestCase):
+    def test_version_two_uses_three_block_slots(self):
+        for flags in (0xe, 0xf):
+            with self.subTest(flags=flags):
+                block = b'synthetic font or shader' * 8
+                stored = zlib.compress(block) if flags & 1 else block
+                start = 0x100 + 2 * 0x40
+                data = bytearray(start)
+                struct.pack_into('<4s9I', data, 0, b'bnd2', 2, 1, 0x30, 2, 0x100,
+                                 start, start + len(stored), start + len(stored), flags)
+                for row, slot in [(0, 0), (1, 2)]:
+                    entry = 0x100 + row * 0x40
+                    struct.pack_into('<Q', data, entry, 100 + row)
+                    struct.pack_into('<I', data, entry + 0x10 + 4 * slot, len(block))
+                    struct.pack_into('<I', data, entry + 0x1c + 4 * slot, len(stored) | 0x30000000)
+                    struct.pack_into('<I', data, entry + 0x38, 5 + row)
+                data.extend(stored * 2)
+                self.assertEqual(ss.bnd2_resources(data, '/V2'), [(100, 5, 0, block), (101, 6, 2, block)])
+                struct.pack_into('<I', data, 0x140 + 0x1c + 8, 0)
+                with self.assertRaisesRegex(SystemExit, 'block 2: declares .* none stored'):
+                    ss.bnd2_resources(data, '/V2')
+
     def test_resources_are_inflated_by_block(self):
         d = bundle([(0x888893, 4, [b'program']), (0xb281e6, 8, [b'header', b'gpu code' * 40])])
         got = ss.bnd2_resources(d, '/SHADERS.BNDL')

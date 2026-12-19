@@ -100,7 +100,9 @@ int main(void) {
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             self.assertTrue(pack_android.verified_guest_bank(G([['aa']]), out, 'aa'))
-            for rows, main in (([['aa']], 'bb'), ([['aa'], ['aa']], 'aa'), ([['aa', 'bb']], 'aa'), ([['aa']], None), ([['']], '')):
+            # 350: one row may name several main builds (Super Mario Galaxy: base and updates, GitHub issue #10); any of them packs
+            self.assertTrue(pack_android.verified_guest_bank(G([['aa', 'bb']]), out, 'bb'))
+            for rows, main in (([['aa']], 'bb'), ([['aa'], ['aa']], 'aa'), ([['aa', 'bb']], 'cc'), ([['aa']], None), ([['']], '')):
                 with self.assertRaises(pack_android.Error):
                     pack_android.verified_guest_bank(G(rows), out, main)
         # PEANUTS: another main build (#2184, Hades' base game) is refused with the version the row's build is, which the launcher's card shows

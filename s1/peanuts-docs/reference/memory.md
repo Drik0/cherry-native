@@ -217,6 +217,13 @@ The guest address space, heaps, pools, virtual address memory and the allocators
 - **Fix:** none. To judge the room left, read the live regions and their holes in the `DM_REGIONS` table, not the mark, or run with a smaller alias region (`DM_ALIAS_SIZE`): if the game goes on with the end of the table pinned at the top, the holes are serving it. A real exhaustion is what [Size-aligned regions exhaust the alias address space](#size-aligned-regions-exhaust-the-alias-address-space) and [Size-class alignment doubles Unity's regions](#size-class-alignment-doubles-unitys-regions) describe: a request no hole fits.
 - **Found on:** [SUPER ROBOT WARS Y](../../dm/games/010063301BD50000/README.md#memory): every one of 228 regions placed above the top skipped a hole that would have held it, and with the alias region cut to 3 GB the end stayed at +2.99 GB for about 10 minutes of battle demos with no failure.
 
+### Refused address-region requests left no line in the log
+
+- **Symptom:** two battle loads aborted in the SDK after a loop of refused `AllocateAddressRegion` requests. The log did not name the refused request.
+- **Cause:** the rewriter's gate at the entry of the SDK's `AllocateAddressRegion` runs `region_ask`, and the gate at the success store runs `region_got`. A refused request (Result `0x1803` no room, or `0x1003`) never reaches the success store, so nothing logged it.
+- **Fix:** `region_ask` (`dm/host/hle_svc.c`) takes a request that is still pending when the same thread asks again as refused. It logs `[mem] address region refused (inferred)` with the size, the guest caller, the SDK API and the count, on the 1st, 10th, 100th ... refusal. `region_got` clears the pending flag first. Log only: no behaviour, gate or `patch_nso.py` change. A refusal with no later request on that thread is not reported.
+- **Found on:** [Mario + Rabbids Sparks of Hope](../../dm/games/0100317013770000/README.md) on a Retroid Pocket Nova (2026-11-25), before the `address_space 39` layout: two battle loads.
+
 ## Engine allocators
 
 ### StandardAllocators over 12 to 62 GB of address space
@@ -407,6 +414,14 @@ The guest address space, heaps, pools, virtual address memory and the allocators
 
 ## Running out of memory
 
+### Large LZ4B files of a NUP package are read in place
+
+- **Symptom:** minutes on the loading screen at boot (its video plays, the GPU is idle, nothing is uploaded), and tens of GiB of storage in use while the game runs, with a package whose files are compressed with codec 2 (LZ4B).
+- **Cause:** opening a compressed file decompressed all of it. The Witcher 3's package has 157 such files of 1 MiB and more, 63.5 GiB in all (`texture.cache` 21.9 GiB, `buffers.bundle` 18.4 GiB), and the game opens its bundles at boot to read a few pieces of each.
+- **Fix:** an LZ4B file's blocks are independent, so one of `DM_NUP_BLOCK_KB` (1024) and more is read by blocks (`nup_z_open`, `nup_z_read`, `nup_z_close` in `nup_image.h`): its open reads the block table, a read decodes the blocks it touches, and the last 8 MiB of decoded blocks are kept. `DM_NUP_BLOCK_KB=0` gives the whole-file way back. A zstd file is one frame and is still decompressed whole.
+- **Check:** `make nup-lz4b` (`t_nup_lz4b.c`); with the package's name it opened the 157 files in 43 ms on the PC, and the 138 files up to 130 MiB had the SHA-256 the package's table gives. Not yet run on a device.
+- **Found on:** The Witcher 3's Switch 2 Edition (the Switch 2 host; the reader is the same here).
+
 ### Large compressed NUP files decompressed into memory (Android)
 
 - **Symptom:** on the phone, resident memory jumps by GBs at a game's start with a `.nup` package, most of it one `[anon:scudo:secondary]` mapping in `/proc/<pid>/smaps` the size of one of the game's files; the file thread is busy for seconds at a time while the game loads.
@@ -580,6 +595,13 @@ The guest address space, heaps, pools, virtual address memory and the allocators
 - **Found on:** [Xenoblade Chronicles 2](../../dm/games/0100E95004038000/README.md) 2.1.0 (AYN Thor, Turnip 27.0.0-R2: VRAM flat at 1,004 MiB vs 2,125 MiB OOM at minute 6, >8,192 evicted), [Xenoblade Chronicles: Definitive Edition](../../dm/games/0100FF500E34A000/README.md) 1.1.2 (Odin 2: flat 538 MiB, >2,048 evicted), and [Xenoblade Chronicles 3](../../dm/games/010074F013262000/README.md) 2.2.1 (Odin 2: flat 607 MiB, >1,024 evicted), all with stock `DM_VK_TEX_TRACK=1`.
 - **Check:** `dm/gfx/tests/t_dirty_maps.c` exercises `nvn_dirty_unprotect_unused()` on interior pages of a released texture and verifies neighboring protected pages remain tracked.
 
+### A linear texture's write-back across placed parts (Android)
+
+- **Symptom:** a course's first load draws black or garbled textures for a moment; the log has `[RED] vk: linear texture serial … (format …) cannot be copied back into its storage` and the CPU keeps what the storage held.
+- **Cause:** `vka_tex_writeback` asked `vka_addr` for the whole range in one placed segment (`addr + len <= segment.hi`). A pool placed by parts, a part joined or given back inside the run, or any other split left the storage in several segments, so the whole-range ask failed and the copy-back was refused.
+- **Fix:** `vka_tex_writeback` copies per contiguous run of rows: `vka_addr_run` answers for the segment that holds the address and how much of the range it covers, one `VkBufferImageCopy` covers the run's rows, and each run is copied into its own buffer (one `vkCmdCopyImageToBuffer` per segment). Only a run that ends inside a row, or a row not in placed memory at all, is refused now, and the line names the segments around the storage (`vka_mem_describe`).
+- **Found on:** Mario Golf: Super Rush (`0100C9C00E25C000`, profile in a pull request of its own): a 1024x1024 R8G8B8A8_SNORM linear texture the game GPU-writes and reads back for the course's aerial view.
+
 ### Joins for textures grow one segment until a join is refused (Android)
 
 <!-- PEANUTS(upstream-candidate) begin: textures placed without a join -->
@@ -689,6 +711,16 @@ The guest address space, heaps, pools, virtual address memory and the allocators
 - **Open:** not measured on Android or on Qualcomm's driver, where an eviction may cost less; the default stays 0 until it is.
 - **Found on:** [Mario Kart World](../../dm/games/0400C3F00006E000/README.md) 1.8.0, aarch64 Linux build of the host on an AYN Odin 2 (2026-11-15).
 
+### A GPU-drawn image the game draws once, evicted under memory pressure (Android)
+
+<!-- PEANUTS: an entry of this fork. -->
+- **Symptom:** (Android, while the system stalls on memory) a surface the game drew on the GPU once and then only samples comes back as garbage, a regular pattern or black after it was out of view for a few seconds, and stays wrong until the area loads again: a floor or terrain texture baked at the area load (a floor turning into a plaid pattern was reported on Ocarina of Time by another fork), a reflection or lookup texture made while loading. The log has `[RED] image cache: GPU-written image serial N … evicted under memory pressure` before it. Render targets the game draws every frame (the scene, shadow maps) are not affected.
+- **Cause:** the pressure door of [the GPU-written rule](#texture-cache-thrash-at-a-fixed-image-limit-android) (`vka_texlimit.h` `vktl_evictable` with `allow_gpu`, `vka_tex.c` `g_psi_shrink`) let the prune take any GPU-written image unused for 120 frames once `some avg10` passed the `shrink` mark. The rule only looked at the image's age. An image the game draws again before it next reads it loses nothing when it goes, but one it drew once has its content nowhere else (its guest storage holds what the CPU last wrote). Made again, it is cleared from that storage, and the game never draws it again.
+- **Fix:** general, in the Vulkan replay. Each image keeps the newest frame it was GPU-written in and a run count: how many distinct frames in a row it was written, each at most 4 frames after the one before (`vka_img` `wr_last`, `wr_run`, `vktl_gpu_wrote`). They are counted at real writes only: a render pass's attachments, clears, copies, a draw or dispatch that binds it as a shader image it writes, and the BC alias copy. Writing a bindless image slot (`write_tex`) is not a write of the image and counts nothing (`t_no_wr_stamp`), since the slot is written again after an eviction. Under pressure a GPU-written image may go only if the game redraws it (`vktl_gpu_redrawn`, `vka_tex.c` `gpu_allow`): a run of at least 3 frames (`VKTL_REDRAW_RUN`) and a last use no more than 4 frames (`VKTL_REDRAW_FRAMES`) after its last write. Three frames, not two, because a bake split over two frames (cleared in one, drawn or its mips made in the next) would otherwise count as a redraw. An image written once or twice, written at two area loads far apart, or sampled long after its last write keeps the old grace. A level child counts its parent's writes. A GL texture's image (`gl_ahb`) keeps the age rule: its content is GL's AHardwareBuffer, and the image made again imports the same buffer. `DM_VK_IMG_GPU_ONCE=0` (live) goes back to the age rule alone. It is a default gate (epoch 3): a game whose `baseline` is below it keeps 0 until its profile takes it. The other ways an image goes are unchanged: with its texture object (`mtl_tex_release`, after the two lingering frames) or its pool, and the storage-reuse eviction never takes a GPU-written image. Measuring it: `ctl stats` (`texture cache:` line) and `DM_VK_MEMLOG` `img=` give the GPU-written images evicted since start and the drawn-once ones the last pressed prune kept (count and MiB). `image cache: under memory pressure, N GPU-written images the game drew once (… MiB) kept` is logged the first 8 times, and `ctl` `images by why they stay` has a `GPU-drawn once, kept under pressure` row. `t_android_texlimit` checks the write history and its run, the rule (drawn once and a two-frame bake kept, redrawn evicted, the switch off evicting both), and pressed scenes: drawn-once images and images drawn two frames per visit are kept, images drawn three frames per visit go, and with the switch off drawn-once images are taken and used again empty.
+- **Memory:** the guard keeps only what the door would have taken: GPU-written images drawn once and unused for 120+ frames while the system is past `shrink`. Without pressure nothing changes, because no GPU-written image is a candidate then. Bindless-written images (shader stores through a pool slot) never count a run, so they are always kept under pressure. In the worst case every drawn-once GPU image stays until its texture object or pool goes, which is how every GPU-written image was kept before the pressure door was added (v0.3.24). No hard limit evicts GPU-written images: a pinned `DM_VK_IMG_LIMIT_MB` keeps the door shut. The cache can therefore stay over its limit by these bytes, and `image cache over its limit` counts them among the GPU-written images it keeps.
+- **Open:** not run on a phone yet. Unsafe still: a target the game draws on demand, redrawn every frame while it is in use, then left and later sampled again without a redraw (a capture it keeps showing after the scene that drew it), counts as redrawn and can still go. Memory: with the guard on, drawn-once images unused for more than 120 frames can never go under pressure, so on an 8 GB phone the cache can stay over its limit with them until lmkd ends the game. Follow-up: let the oldest drawn-once images go when `MemAvailable` nears the lmkd floor. A target the game draws in only one or two frames per visit, with visits far apart, counts as drawn once and is kept, which costs memory but is safe. Reading an image back into its storage before eviction would let both kinds go, but that is not done.
+- **Found on:** no Peanuts game yet: the path was found by code review (the pressure door takes any GPU-written image past its age), with no Peanuts run of the symptom.
+
 ### Pipeline cache of earlier shader libraries (Android)
 
 - **Symptom:** on Turnip (`DM_VK_DRIVER`), the game process vanishes 35-53 s after launch, before the first 3D frames, with no error line in the log; on Qualcomm's driver the same run plays. `dumpsys activity exit-info dev.nxnative.android` gives `reason=3 (LOW_MEMORY)`, logcat `lowmemorykiller: Kill 'dev.nxnative.android:game' … device is low on swap … thrashing`. `dumpsys meminfo <pid>` of the game shows `GL mtrack` at about 5.2 GB from the first seconds (Qualcomm's driver: under 1 MB), and `MemAvailable` drops by as much while the pipeline cache line (`[vk] pipeline cache …: N bytes read`) is logged.
@@ -739,3 +771,17 @@ The guest address space, heaps, pools, virtual address memory and the allocators
 - **Change:** `dm/peanuts/peanuts_memory_probe.h` allocates a buffer with guest usage and the selected guest memory type, writes through an ordinary map, remaps at an aligned reserved address, checks both ends, writes back and verifies those bytes through another ordinary map. Both readiness and launch test advertised support. Failure tries the existing exported-memory alias probe; only a passing alias is selected. Without either path, readiness fails with `memory.placedProbe` instead of reporting the advertised feature as usable. A small successful probe does not promise every larger allocation or guest address will map.
 - **Checks:** `python3 -m unittest peanuts.tests.test_placed_memory_probe`; `python3 dm/tools/tests/test_android_readiness.py`. Mock drivers cover rejected remaps, wrong addresses, lost bytes, initial-map and unmap failures, cleanup and a valid remap. Readiness checks cover a failed advertised feature and a tested alias rescuing it. The probe passed during a Three Houses launch on AYN Thor/Turnip V39; no Mali device was available, so neither a working Mali fallback nor corrected Sword rendering is claimed.
 <!-- PEANUTS end -->
+
+### Relocate the legacy SDK thread-stack allocator
+
+- **Symptom:** The game aborts when its first worker thread tries to map a stack outside the Android guest reservation.
+- **Cause:** SDK 0.12.17 sets fixed stack bounds before the stack-region GetInfo types existed.
+- **Fix:** After Horizon startup, use the host stack reservation only if the exported resource manager lies in writable SDK data and the initialized page bounds and guard match the legacy layout.
+- **Found on:** Minecraft: Story Mode - The Complete Adventure 1.0.0.
+
+### Wwise loses the span header in a virtual block from Unreal's heap
+- **Symptom:** an Unreal game crashes at startup in `AK::MemoryMgr::Init`, in some starts and not in others.
+- **Cause:** Unreal's virtual allocator gives span-sized blocks a 64 KiB-aligned base. Wwise asks for 4 KiB alignment and finds its span header by clearing the low 16 bits of an interior pointer. The host's heap gave no such boundary: Scudo puts a large block at the end of its mapping.
+- **Fix:** `hle_uemalloc.c align_of`: a block of 64 KiB or more starts on a 64 KiB boundary.
+- **Check:** `dm/host/tests/t_ue_heap_span.c`.
+- **Found on:** Princess Peach: Showtime! (upstream, on a Mac). Ported 2026-12-19, not yet checked on a phone.

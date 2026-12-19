@@ -24,6 +24,10 @@ void dm_host_shutdown(const char *why) {
     dm_cheats_exit();                               // a clean exit: no safe mode for the cheats at the next launch (atexit does not run either)
     dm_audio_suspend(1);
     dm_gfx_suspend(1);
+#ifdef __ANDROID__
+    extern void vka_atlas_report(void) __attribute__((weak));
+    if (vka_atlas_report) vka_atlas_report();
+#endif
     LOG("graceful exit done (%.3f s)", (now_ns() - t0) / 1e9);
     _exit(0);
 }

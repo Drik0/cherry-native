@@ -98,6 +98,39 @@ class Prepare(unittest.TestCase):
         self.assertIn(b'"inputs":"new"', files['compute'].read_bytes())
         self.assertTrue(files['compute'].read_bytes().endswith(b'abc'))
 
+    def test_index_needs_exact_inputs_and_complete_pixel_dependencies(self):
+        vs, ps, cs = ['%016x' % i for i in (1, 2, 3)]
+        proofs = {k: k * 4 for k in (vs, ps, cs)}
+        path = self.root / 'build.tsv'
+        shaders.save_index(path, proofs, {vs: {ps}}, {vs: vs, cs: cs})
+        self.assertEqual(shaders.indexed_hashes(self.root, proofs), {cs: cs})
+        outputs = {k: k for k in proofs}
+        shaders.save_index(path, proofs, {vs: {ps}}, outputs)
+        self.assertEqual(shaders.indexed_hashes(self.root, proofs), outputs)
+        self.assertEqual(shaders.indexed_hashes(self.root, {vs: 'changed', cs: proofs[cs]}), {cs: cs})
+        path.write_bytes(path.read_bytes()[:-2])
+        self.assertEqual(shaders.indexed_hashes(self.root, proofs), {vs: vs, ps: ps})
+
+    def test_only_a_checked_previous_result_can_migrate(self):
+        keys = ('verified', 'changed', 'damaged', 'other')
+        files = {}
+        for key in keys:
+            path = self.result(key)
+            raw = path.read_bytes()
+            head = json.loads(raw[12:-3])
+            head['vk'] = 'ffef6249a256' if key != 'other' else 'unknown'
+            h = json.dumps(head).encode()
+            path.write_bytes(raw[:8] + struct.pack('<I', len(h)) + h + raw[-3:])
+            files[key] = path
+        old = dict(keys=dict.fromkeys(keys, 'before'), inputs='old', results={k: shaders.file_hash(p) for k, p in files.items()})
+        (self.root / 'proofs.json').write_text(json.dumps(old))
+        files['damaged'].write_bytes(files['damaged'].read_bytes()[:-1] + b'x')
+        def migrate(v):
+            return {**old['keys'], 'changed': 'different'} if v == 'ffef6249a256' else {}
+        self.assertEqual(shaders.retained_results(self.root, dict.fromkeys(keys, 'after'), {}, 'new', migrate), 1)
+        self.assertEqual([p.stem for p in self.root.glob('*.r')], ['verified'])
+        self.assertEqual(json.loads(files['verified'].read_bytes()[12:-3])['vk'], '88438aab141a')
+
     def test_a_same_output_tool_change_keeps_the_cache(self):
         apk = self.root / 'a.apk'
         with zipfile.ZipFile(apk, 'w') as z:

@@ -79,7 +79,15 @@ class Wiring(unittest.TestCase):
         src = (ONDEVICE / 'PackService.java').read_text(encoding='utf-8')
         self.assertIn('DumpCheck.check(j.dump(), false, j.tryAnyway(), j.program())', src)   # (and the job's program: a Switch 2 Edition's program 1 on the generic host)
         self.assertIn('j.tryAnyway() ? null : splitMatchesProfile(j, split)', src)
-        self.assertIn('PackEngine.setenv("DMSH_VK_REQUIRE_ALL", j.tryAnyway() ? "0" : "1")', src)
+        self.assertIn('PackEngine.setenv("DMSH_VK_REQUIRE_ALL", !generated && j.tryAnyway() ? "0" : "1")', src)
+        self.assertIn('PrepareText.toolStopped(Job.stepText(i), code, why, log.getPath(), generated)', src)
+        self.assertGreater(src.index('PackEngine.setenv("DMSH_VK_REQUIRE_ALL"'), src.index('else PackEngine.setenv(key, value);'))
+
+    def test_generated_split_restarts_after_chain_change(self):
+        job = (ONDEVICE / 'Job.java').read_text(encoding='utf-8')
+        reset = job.split('void resetChainSteps()', 1)[1].split('\n    }', 1)[0]
+        self.assertIn('buildKey() == null && Outputs.complete(new File(dir(), "split"))', reset)
+        self.assertIn('? FIRST_CHAIN_STEP : FIRST_CHAIN_STEP - 1', reset)
 
 
 if __name__ == '__main__':

@@ -67,6 +67,8 @@ public final class PackService extends Service {
     static final int MSG_REGISTER = 1, MSG_UNREGISTER = 2, MSG_STATE = 3;
     /** PEANUTS: the in-place shader upgrade (upgrade below, dev.peanuts.build.ShaderUpgrade): asked by a bound client with replyTo, answered with MSG_UPGRADE_DONE */
     static final int MSG_UPGRADE = 4, MSG_UPGRADE_DONE = 5;
+    /** PEANUTS: the shaders of a game's files mods (modShaders below, dev.peanuts.mods.ModShaders): asked with replyTo, answered with MSG_MOD_SHADERS_DONE; MSG_MOD_SHADERS_STOP ends it */
+    static final int MSG_MOD_SHADERS = 6, MSG_MOD_SHADERS_DONE = 7, MSG_MOD_SHADERS_STOP = 8;
     private static final String TAG = "nxpack", CHANNEL = "pack";
     private static final int NOTE = 1;
     /** Starts of one step the process may not live through before the job fails (Job.start) */
@@ -509,9 +511,12 @@ public final class PackService extends Service {
                 Job.deleteTree(new File(j.dir(), "lib"));
             }
             if (j.next() >= 0 || j.apkChanged()) j.isolateRepair();
+            j.carryResults(this);
             dropOtherSplitScans(j);
-            if (j.apkChanged()) {
-                stepLog(j, "the job's shaders are from another app version: translating them again");
+            boolean staleSplit = j.staleSplit();
+            if (staleSplit || j.apkChanged()) {
+                stepLog(j, staleSplit ? "the saved split predates DLC discovery for this input: scanning again"
+                        : "the job's shaders are from another app version: translating them again");
                 j.resetChainSteps();
                 j.deleteResults(this);
                 Job.deleteTree(new File(j.dir(), "lib"));
@@ -577,7 +582,7 @@ public final class PackService extends Service {
                 }
                 Job.deleteTree(j.splitScan(this));
                 Job.deleteTree(j.ueShaders(this));   // PEANUTS: an Unreal game's decoded archives (Job.ueShaders)
-                j.deleteResults(this);
+                if (!j.codeOnly()) j.deleteResults(this);   // finished without its shaders: those already translated stay for the job that makes the set (carryResults)
                 Job.deleteTree(new File(j.dir(), "lib"));
             } else if (stopReason != null) {
                 j.state("paused", stopReason, null);
@@ -732,6 +737,7 @@ public final class PackService extends Service {
         String busy = libs == null || libs.isEmpty() || pack.isEmpty() || !title.matches("[0-9A-Fa-f]{16}") ? "nothing to upgrade"
                 : engine.simulated() ? "a simulated packer" : worker != null ? "a build or a full check runs" : null;
         if (busy != null || !upgrading.compareAndSet(false, true)) { upgradeDone(to, dev.peanuts.build.ShaderUpgrade.BUSY, "", busy != null ? busy : "another upgrade runs"); return; }
+        Chains.use(title);   // the title's console: another title's tool may have run in this process before
         File log = dev.peanuts.build.ShaderUpgrade.logFile(getFilesDir(), title);
         Thread t = new Thread(() -> {
             int code = dev.peanuts.build.ShaderUpgrade.ERROR;
@@ -809,6 +815,92 @@ public final class PackService extends Service {
         b.putString(dev.peanuts.build.ShaderUpgrade.KEY_LINE, line);
         r.setData(b);
         try { to.send(r); } catch (RemoteException e) { Log.w(TAG, "upgrade: the launcher is gone: " + e); }
+    }
+    // PEANUTS end
+
+    // PEANUTS begin: the shaders files mods bring (dev.peanuts.mods.ModShaders, peanuts-docs/development/android/SHADERS.md "Shaders a mod brings")
+    private static volatile boolean modShadersRunning;
+    /**
+     * MSG_MOD_SHADERS from a bound client (dev.peanuts.mods.ModShadersUi, before a game starts or after a mod's install): ModShaders.TOOL for each mod folder asked,
+     * in this process's Python as a job's tools run, on a thread of its own, with the shaders step's tools and workers: each mod gets the library of the shaders
+     * its files hold that the game's library lacks (the pack's of this version, else the one that plays meanwhile), or "none". One tool at a time, as the upgrade
+     * (its flag: a job that starts meanwhile waits for it); a build or a check running: BUSY. MSG_MOD_SHADERS_STOP interrupts it (STOPPED; the next start asks
+     * again). Answered with MSG_MOD_SHADERS_DONE (code: DONE, the first failing tool's code, BUSY, STOPPED; a line saying what happened); the tool's output goes to
+     * ModShaders.logFile, whose progress the client shows
+     */
+    private void modShaders(Message m) {
+        Messenger to = m.replyTo;
+        Bundle d = m.getData();
+        String title = d.getString(dev.peanuts.mods.ModShaders.KEY_TITLE, ""), pack = d.getString(dev.peanuts.mods.ModShaders.KEY_PACK, "");
+        ArrayList<String> mods = d.getStringArrayList(dev.peanuts.mods.ModShaders.KEY_MODS);
+        if (to == null) return;
+        String busy = mods == null || mods.isEmpty() || !title.matches("[0-9A-Fa-f]{16}") ? "nothing to translate"
+                : engine.simulated() ? "a simulated packer" : worker != null ? "a build or a full check runs" : null;
+        if (busy != null || !upgrading.compareAndSet(false, true)) { modShadersDone(to, dev.peanuts.mods.ModShaders.BUSY, busy != null ? busy : "another tool runs"); return; }
+        Chains.use(title);   // the title's console: its tools, its translator and its shader version
+        File log = dev.peanuts.mods.ModShaders.logFile(getFilesDir(), title);
+        modShadersRunning = true;
+        Thread t = new Thread(() -> {
+            int code = dev.peanuts.mods.ModShaders.FAILED;
+            String line = "";
+            long t0 = SystemClock.elapsedRealtime();
+            try {
+                File dir = log.getParentFile();
+                if (dir != null) dir.mkdirs();
+                Files.write(log.toPath(), new byte[0]);
+                File own = new File(pack, "shaders/v-" + Chains.VK() + "/" + dev.peanuts.mods.ModShaders.LIB), lib = own.isFile() ? own : Pack.playableLibrary(new File(pack), title);
+                // the shaders step's tools and workers (step above), and nothing a job's step left: its .nup descriptor, its kept scan, its hold
+                String meminfo = BuildMemory.readMeminfo();
+                BuildMemory.Plan mem = BuildMemory.plan(BuildMemory.meminfoMb(meminfo, "MemTotal"), BuildMemory.meminfoMb(meminfo, "MemAvailable"), 0, CpuCores.shaderWorkers());
+                String pyLib = ((dalvik.system.BaseDexClassLoader) getClassLoader()).findLibrary("python3.14");
+                String w = pyLib == null ? "" : "/system/bin/linker64 " + new File(PackNative.home(), "python/bin/nxpack_worker").getPath();
+                String workers = String.valueOf(pyLib == null ? 1 : mem.workers);
+                String[][] env = {{"DM_GAME", title}, {"J", workers}, {"DM_SPLIT_WORKER", w}, {"LD_LIBRARY_PATH", pyLib == null ? "" : new File(pyLib).getParent()},
+                        {"DM_NUP_FD", ""}, {"DM_SPLIT_RESUME", ""}, {"PN_HOLD_FILE", ""}, {"TMPDIR", getCacheDir().getPath()}, {"PN_MOD_SHADERS_WORK", new File(getCacheDir(), "mod_shaders").getPath()},
+                        {"XLATE", Chains.s1() ? "libdmsh_xlate_s1.so" : "libdmsh_xlate.so"}, {"SPIRV_VAL", "libSPIRV-Tools-shared.so"}, {"DMSH_VK_ZSTD_LEVEL", "3"}, {"DMSH_VK_XLATE_J", String.valueOf(Math.min(mem.xlate, 4))},
+                        {"DMSH_VK_PROCS", String.valueOf(mem.workers)}, {"DMSH_VK_WORKER", w}, {"DMSH_VK_WORKERS", workers}};
+                for (String[] kv : env) PackEngine.setenv(kv[0], kv[1]);
+                int ok = 0;
+                for (String md : mods) {
+                    File mod = new File(md);
+                    Files.write(log.toPath(), (dev.peanuts.mods.ModShaders.MOD_LINE + mod.getName() + "\n").getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND);
+                    code = engine.run(dev.peanuts.mods.ModShaders.TOOL, new String[] {new File(mod, "romfs").getPath(), lib == null ? "-" : lib.getPath(), new File(mod, "shaders").getPath()}, log.getPath());
+                    Log.i(TAG, "mod shaders: " + mod + ": exit " + code);
+                    if (code != 0) {   // the tool failed on this mod: marked, so each start does not translate it again (a reinstall or a new shader version tries anew)
+                        if (code != PackEngine.INTERRUPTED) try { File shaders = dev.peanuts.mods.ModShaders.dir(mod, Chains.VK()); shaders.mkdirs(); new File(shaders, dev.peanuts.mods.ModShaders.FAILED_MARK).createNewFile(); } catch (java.io.IOException ignored) { }
+                        break;
+                    }
+                    ok++;
+                }
+                line = code == 0 ? ok + " mod" + (ok == 1 ? "" : "s") + " done" : code == PackEngine.INTERRUPTED ? "stopped" : "the tool ended with code " + code;
+                if (code == PackEngine.INTERRUPTED) code = dev.peanuts.mods.ModShaders.STOPPED;
+            } catch (Throwable e) {   // the end below runs whatever happened: a flag left set would hold every later job's start
+                Log.e(TAG, "mod shaders", e);
+                line = String.valueOf(e);
+            } finally {
+                modShadersRunning = false;
+                Log.i(TAG, "mod shaders: " + title + ": code " + code + " after " + (SystemClock.elapsedRealtime() - t0) + " ms: " + line + " (log " + log + ")");
+                final int c = code;
+                final String l = line;
+                upgrading.set(false);
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    modShadersDone(to, c, l);
+                    List<Runnable> next = new ArrayList<>(afterUpgrade);   // the job starts that came meanwhile
+                    afterUpgrade.clear();
+                    for (Runnable n : next) n.run();
+                });
+            }
+        }, "nxpack-mod-shaders");
+        t.start();
+    }
+
+    private static void modShadersDone(Messenger to, int code, String line) {
+        Message r = Message.obtain(null, MSG_MOD_SHADERS_DONE);
+        Bundle b = new Bundle();
+        b.putInt(dev.peanuts.mods.ModShaders.KEY_CODE, code);
+        b.putString(dev.peanuts.mods.ModShaders.KEY_LINE, line);
+        r.setData(b);
+        try { to.send(r); } catch (RemoteException e) { Log.w(TAG, "mod shaders: the launcher is gone: " + e); }
     }
     // PEANUTS end
 
@@ -903,10 +995,25 @@ public final class PackService extends Service {
                 argv = new String[] {upRomfs, upMain, new File(split, "pkg").getPath(),
                         new File(split, "shader_map.tsv").getPath(), new File(split, "shader_facts.tsv").getPath(), new File(split, "shader_pairs.tsv").getPath(),
                         new File(split, "pso_pairs.tsv").getPath()};
+                // PEANUTS begin: direct NSP/XCI add-ons for shader_split.py (joined by LIST_SEP '\u001f' so commas in paths stay intact). Cherry: the Switch 1 tree's
+                // shader_split.py only; the Switch 2 one takes neither argument
+                if (!Chains.s1()) {
+                } else if (dev.peanuts.build.NspDirect.isDirect(dump)) {
+                    List<String> aocPaths = dev.peanuts.build.NspDirect.pythonAocPaths(dump);
+                    if (!aocPaths.isEmpty()) {
+                        argv = java.util.Arrays.copyOf(argv, argv.length + 1);
+                        argv[argv.length - 1] = String.join("\u001f", aocPaths);
+                    }
+                } else {
+                    argv = java.util.Arrays.copyOf(argv, argv.length + 2);
+                    argv[argv.length - 2] = "--dump";
+                    argv[argv.length - 1] = dump.getPath();
+                }
+                // PEANUTS end
                 break;
             case "shaders": {
                 // the split went (a finished job deletes it; an APK update then translates again), or it is not complete (no marker; also an older build's split/): split first
-                if (!Outputs.complete(split)) {
+                if (!j.splitComplete()) {
                     if (checking) return "no split to check with";   // PEANUTS: the check changes nothing of the job (checkKept)
                     j.stepState("split", "pending");
                     return "interrupted";
@@ -1087,7 +1194,25 @@ public final class PackService extends Service {
         //       // two translator calls at once: more threads of one process add little on the phone (android/ONDEVICE.md, The translator on the phone); the env file below can change it
         // worker interpreters (sub-interpreters of this process, each with its own GIL: the Python half no longer runs on one core), one a big or mid core, at most 4
         // (CpuCores; android/SHADERS.md#build); the library is the same for any count. J above is then the threads of all the workers together
-        PackEngine.setenv("DMSH_VK_PROCS", String.valueOf(PackPolicy.workers(CpuCores.shaderWorkers(), thermal)));
+        int shaderWorkers = PackPolicy.workers(CpuCores.shaderWorkers(), thermal);   // (Cherry: the thermal-aware count, as before)
+        PackEngine.setenv("DMSH_VK_PROCS", String.valueOf(shaderWorkers));   // PEANUTS
+        // PEANUTS: worker processes instead (the split's nxpack_worker through the linker, LD_LIBRARY_PATH above; each loads libdmsh_xlate.so and SPIRV-Tools itself):
+        // the Python half around the translator ran under one GIL, ~0.4 core (vk_android_build.py DMSH_VK_WORKER, split_pool.py). DMSH_VK_WORKERS=1 in env.txt turns them off
+        PackEngine.setenv("DMSH_VK_WORKER", pyLib == null ? "" : "/system/bin/linker64 " + new File(PackNative.home(), "python/bin/nxpack_worker").getPath());   // PEANUTS
+        PackEngine.setenv("DMSH_VK_WORKERS", String.valueOf(pyLib == null ? 1 : shaderWorkers));   // PEANUTS
+        // PEANUTS begin: shaders the host saved on this phone (DM_NVN_SHDUMP=<app files>/nvn_shdump: <key>.ctl + <key>.code) go to the split, which reads them as
+        // nvn_dumps. A game may bind at run time shaders its own files do not hold in a form any reader decodes yet (Teenage Mutant Ninja Turtles: Shredder's
+        // Revenge, 0100BB8017F24000: 12 of its 17 shaders live in its .zxnb container, and without the save the split lacks them, so the library has no program for
+        // the frame and the game draws black over its own sound). The folder is where env-<title ID>.txt tells the game to save; env.txt below still wins.
+        File shd = new File(getExternalFilesDir(null), "nvn_shdump");
+        if (!PackEngine.ENV.containsKey("DM_NVN_SHDUMP_DIR")) {
+            String[] saved = shd.list();
+            if (shd.isDirectory() && saved != null && saved.length > 0) {
+                PackEngine.setenv("DM_NVN_SHDUMP_DIR", shd.getPath());
+                Files.write(log.toPath(), ("[shdump] DM_NVN_SHDUMP_DIR=" + shd.getPath() + " (" + saved.length + " files)\n").getBytes(StandardCharsets.UTF_8), java.nio.file.StandardOpenOption.APPEND);
+            }
+        }
+        // PEANUTS end
         // Tests: ondevice/env.txt, KEY=VALUE lines, overrides any of the above for the tools (e.g. DMSH_VK_XLATE_J=6 to compare the translator's threads)
         File envFile = new File(od, "env.txt");
         if (envFile.isFile()) for (String l : Files.readAllLines(envFile.toPath(), StandardCharsets.UTF_8)) {
@@ -1524,6 +1649,12 @@ public final class PackService extends Service {
                 return true;
             case MSG_UPGRADE:   // PEANUTS: the in-place shader upgrade
                 upgrade(m);
+                return true;
+            case MSG_MOD_SHADERS:   // PEANUTS: the shaders files mods bring
+                modShaders(m);
+                return true;
+            case MSG_MOD_SHADERS_STOP:   // PEANUTS: Play without them
+                if (modShadersRunning) engine.interrupt();
                 return true;
             default:
                 return false;

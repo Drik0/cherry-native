@@ -78,9 +78,18 @@ class Wiring(unittest.TestCase):
         self.assertEqual(java_list(prefs, 'int\\[\\] FPS_CAPS'), ['0', '60', '30', '20', '15'])
         self.assertEqual(java_list(prefs, 'int\\[\\] PACE_CAPS'), ['0', '45', '40', '30', '20'])
 
+    def test_device_defaults(self):
+        prefs = (SRC / 'Prefs.java').read_text(encoding='utf-8')
+        self.assertIn('if (p.ramSaver)', prefs)
+        self.assertIn('Recommend.ramSaver(ramSaverLevel(c, titleId), ownRamSaver(c, titleId), ramSaverDefault(c, titleId))', prefs)
+        self.assertIn('paceLabel(titleId,', prefs.split('static String recName(')[1].split('static boolean drsGame(')[0])
+        driver = (SRC / 'GpuDriver.java').read_text(encoding='utf-8')
+        self.assertIn('ThorProfile.mainDefault()', driver.split('static void dialog(')[1])
+        self.assertNotIn('891.14', driver + (SRC / 'DriverFetch.java').read_text(encoding='utf-8'))
+
     def test_settings_and_start(self):
         prefs = (SRC / 'Prefs.java').read_text(encoding='utf-8')
-        for getter in ('Recommend.VEGETATION), true)', 'Recommend.OPTION + env), false)', 'Recommend.HOLD60), false)', 'Recommend.SKIP_LAYERS), false)',
+        for getter in ('Recommend.VEGETATION), true)', 'Recommend.OPTION + env), false)', 'Recommend.HOLD60), false)', 'Recommend.SKIP_LAYERS), false)', 'Recommend.SKIP_QUERY_WAITS), false)',
                        'Integer r = recCap(c, titleId);', 'rec(c, titleId, Recommend.DRS)', 'rec(c, titleId, Recommend.RES_PRESET)'):
             self.assertIn(getter, prefs, 'a getter whose default is the recommendation')
         self.assertIn('Recommend.UPSCALERS, Prefs.rec(c, titleId, Recommend.UPSCALER)', (SRC / 'GameUpscaler.java').read_text(encoding='utf-8'))
@@ -95,13 +104,16 @@ class Wiring(unittest.TestCase):
         self.assertIn('Prefs.rememberFacts(app,', (SRC / 'ReadinessActivity.java').read_text(encoding='utf-8'))
         gs = (SRC / 'GameSettings.java').read_text(encoding='utf-8')
         self.assertIn('"Recommended for this phone"', gs); self.assertIn('"Use recommended"', gs); self.assertIn('Prefs.backToRecommended(a, id)', gs)
-        self.assertIn('Recommend.line(states,', gs); self.assertIn('Tx.s("Recommended: %1$s", Prefs.recName(', gs); self.assertIn('Recommend.changedLine(', gs)
+        self.assertIn('Recommend.hasRecommendations(Prefs.recStates(a, id))', gs)
+        self.assertIn('Tx.s("Recommended: %1$s", Prefs.recName(', gs)
+        self.assertIn('summary.setText(', gs)
+        self.assertNotIn('recCardName', gs)
         self.assertNotIn('Default · ', gs, 'rows show their value alone')
         self.assertNotIn('Recommended · ', gs)
         self.assertIn('Default (Settings: %1$s)', gs, "a list's first choice still says Default")
-        for s in ('RES_PRESET', 'DRIVER', 'UPSCALER', 'HOLD60', 'FPS_CAP', 'DRS', 'VEGETATION', 'SKIP_LAYERS'):
+        for s in ('RES_PRESET', 'DRIVER', 'UPSCALER', 'HOLD60', 'FPS_CAP', 'DRS', 'VEGETATION', 'SKIP_LAYERS', 'SKIP_QUERY_WAITS', 'RAM_SAVER'):
             self.assertIn(f'track(recRows, Recommend.{s}, ', gs, f'{s}: its row carries the tag')
-        for t in ('fullVegetation', 'skipLayers', 'hold60'): self.assertIn(f'Prefs.{t}(a, id, on); refresh[0].run();', gs, f'{t}: the tag follows a toggle')
+        for t in ('fullVegetation', 'skipLayers', 'skipQueryWaits', 'hold60'): self.assertIn(f'Prefs.{t}(a, id, on); refresh[0].run();', gs, f'{t}: the tag follows a toggle')
         ui = (SRC / 'Ui.java').read_text(encoding='utf-8')
         self.assertIn('static TextView tag(Context c, CharSequence s, boolean warn)', ui)
         self.assertIn('R.color.bn_warn_tint', ui)

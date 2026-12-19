@@ -83,6 +83,14 @@ A game may tell NVN objects apart by their bytes, without an NVN call. A host re
 - **Note:** a null-pool buffer even with virtual pools working means the game's own heap ran out ([A null-pool buffer from a game heap that ran out](memory.md#a-null-pool-buffer-from-a-game-heap-that-ran-out)).
 - **Found on:** [Super Mario Bros. Wonder](../../dm/games/010015100B514000/README.md) (all requests share one base).
 
+### Android drops copies to a mapped virtual buffer
+
+- **Symptom:** A storage buffer is unbound, a buffer copy reports a destination outside placed guest RAM, or a GPU indirect draw cannot use its argument range.
+- **Cause:** Android records physical pages in the sparse pool's page table. The reserved address has no CPU alias, and looking it up directly misses even a fully mapped buffer.
+- **Fix:** Record which pages a GPU buffer uses and place the backing when recording or mapping them. At replay, resolve each current mapping up to the first hole, nonconsecutive page, reservation end or Vulkan buffer boundary. A copy, fill or inline update can use several runs. A storage descriptor with a known length or an indirect argument range needs one run. Keep CPU reads separate.
+- **Check:** `test_vka_sparse_buffers.py` covers unaligned page crossings, split copies, remapping and missing pages. It also checks placement of previously unmapped and remapped pages.
+- **Found on:** [Monster Hunter Rise](../../dm/games/0100B04011742000/README.md). A host fixture reproduced the buffer diagnostics. The report does not establish the mapping of those addresses or the cause of the later device loss.
+
 ### Sparse virtual pools built from separate physical pools
 
 - **Symptom:** `[RED] MapVirtual: non-contiguous mapping (true sparse) not implemented`.
@@ -823,3 +831,10 @@ Games read this count as a position in their own command memory and size their h
 - **Cause:** textures finalized by the game within a frame or submission churned the ghost ring, causing the bindless pool walks to allocate new backing storage for thousands of dead texture descriptors on every submission.
 - **Fix:** implement submission-local backing and filter finalized texture descriptors from churn walks, stabilizing memory residency to ~7.9 GiB.
 - **Found on:** [The Legend of Zelda: Ocarina of Time](../../dm/games/0400486024DEC000/README.md).
+
+### Explicit one-GOB texture layouts
+- **Symptom:** the HUD, the minimap, logos and icons are cut into small pieces in the wrong order; other textures may read past their storage.
+- **Cause:** the game sets texture flag `0x2000` (Switch 2; the name is not known) on textures it streams already tiled. Their blocks are one GOB high; the host ignored the flag and used the automatic block height. It is not `MINIMAL_LAYOUT`: power-of-two textures take one-GOB blocks too, with the same size but another order.
+- **Fix:** `nvn_tex.c nvn_tex_layout`: the flag gives one-GOB blocks, except with a packaged layout or on a sparse texture.
+- **Check:** `dm/gfx/tests/t_tex_layout` (the "one GOB" shapes). The rule gives the stored size of all 26,980 textures in the game's two `texture.cache` files.
+- **Found on:** The Witcher 3 Remastered. Checked on the game's own files, not yet on a phone.

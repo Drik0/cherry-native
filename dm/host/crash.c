@@ -22,6 +22,13 @@ static uint64_t (*g_dump_frame)(void);
 static int (*g_dump_threads)(void);
 static void (*g_dump_hook)(void);
 static void (*_Atomic g_wait_dump)(void);
+static void (*_Atomic g_gpu_dump)(void);
+void crash_set_gpu_dump(void (*fn)(void)) { atomic_store(&g_gpu_dump, fn); }
+static void crash_gpu_dump(void) {
+    void (*dump)(void) = atomic_load(&g_gpu_dump);
+    if (dump) dump();
+}
+
 
 static uint64_t watch_now_ns(void) {
     struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -62,6 +69,7 @@ static void check_frame_stall(uint64_t now) {
     uint64_t idle = (now - since) / 1000000000ull;
     if (dumps < 3 && idle >= (uint64_t)g_dump_seconds + after[dumps]) {
         LOG("[RED] stall: no frame presented for %llu s (dump %u of 3)", (unsigned long long)idle, ++dumps);
+        crash_gpu_dump();
         void (*wait_dump)(void) = atomic_load(&g_wait_dump);
         if (wait_dump) wait_dump();
         pending = !g_dump_threads();
@@ -96,6 +104,7 @@ static void *watchdog_main(void *arg) {
             int idx = atomic_load(&g_watch_stage_idx);
             LOG("[RED] watchdog: no progress since second %llu, stuck at tick %u / stage %s", (unsigned long long)sec,
                 atomic_load(&g_watch_tick), g_watch_stage[idx]);
+            crash_gpu_dump();
             if (g_dump_hook) g_dump_hook();
             if (g_wait_dump) g_wait_dump();   // State of all blocking wait points on the graphics side (registered when nvn_mtl.m initializes)
 #if PLAT_MAC
@@ -289,6 +298,7 @@ static void on_crash(int sig, siginfo_t *si, void *uc_) {
         fault_report_ns = watch_now_ns();
     }
     crash_gate(sig);
+    crash_gpu_dump();
     // The stderr lock may be held by another thread (stuck or suspended): the fprintf below would hang with it, the time limit's SIGALRM could not end the run, and the log would get nothing.
     // If it still cannot be taken after 1 s, write a single line with write() (pc / lr as module offsets) and exit. When this thread itself holds the lock, ftrylockfile still succeeds (file locks are recursive), unaffected
     for (int i = 0; ftrylockfile(stderr); i++) {

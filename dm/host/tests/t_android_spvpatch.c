@@ -67,6 +67,22 @@ static int validate(const uint32_t *w, size_t n, const char *tag) {
 }
 static int count_op(const uint32_t *w, size_t n, uint32_t op) { int k = 0; for (size_t i = 5; i < n; i += w[i] >> 16) { if (!(w[i] >> 16)) break; k += (w[i] & 0xffff) == op; } return k; }
 // Texture pool reads (vka_spv_pool_fb), glslangValidator -V --target-env vulkan1.1 of two pixel shaders that read the pool (set 1 binding 0) at an index from a storage buffer:
+// SPV_QUAD_FRAG  a pixel shader with two float OpGroupNonUniformShuffle of its input's x, one from lane ^ 1, one from lane ^ 2 (the quad's other column and other row)
+static const uint32_t SPV_QUAD_FRAG[] = {
+    0x07230203, 0x00010300, 0x00070000, 0x00000019, 0x00000000, 0x00020011, 0x00000001, 0x00020011, 0x0000003d, 0x00020011, 0x00000041, 0x0003000e,
+    0x00000000, 0x00000001, 0x0008000f, 0x00000004, 0x00000001, 0x6e69616d, 0x00000000, 0x00000002, 0x00000003, 0x00000004, 0x00030010, 0x00000001,
+    0x00000007, 0x00040047, 0x00000002, 0x0000001e, 0x00000000, 0x00040047, 0x00000003, 0x0000001e, 0x00000000, 0x00040047, 0x00000004, 0x0000000b,
+    0x00000029, 0x00030047, 0x00000004, 0x0000000e, 0x00020013, 0x00000005, 0x00030021, 0x00000006, 0x00000005, 0x00030016, 0x00000007, 0x00000020,
+    0x00040017, 0x00000008, 0x00000007, 0x00000004, 0x00040015, 0x00000009, 0x00000020, 0x00000000, 0x00040020, 0x0000000a, 0x00000001, 0x00000008,
+    0x00040020, 0x0000000b, 0x00000003, 0x00000008, 0x00040020, 0x0000000c, 0x00000001, 0x00000009, 0x0004003b, 0x0000000a, 0x00000002, 0x00000001,
+    0x0004003b, 0x0000000b, 0x00000003, 0x00000003, 0x0004003b, 0x0000000c, 0x00000004, 0x00000001, 0x0004002b, 0x00000009, 0x0000000d, 0x00000001,
+    0x0004002b, 0x00000009, 0x0000000e, 0x00000002, 0x0004002b, 0x00000009, 0x0000000f, 0x00000003, 0x00050036, 0x00000005, 0x00000001, 0x00000000,
+    0x00000006, 0x000200f8, 0x00000010, 0x0004003d, 0x00000008, 0x00000011, 0x00000002, 0x00050051, 0x00000007, 0x00000012, 0x00000011, 0x00000000,
+    0x0004003d, 0x00000009, 0x00000013, 0x00000004, 0x000500c6, 0x00000009, 0x00000014, 0x00000013, 0x0000000d, 0x000500c6, 0x00000009, 0x00000015,
+    0x00000013, 0x0000000e, 0x00060159, 0x00000007, 0x00000016, 0x0000000f, 0x00000012, 0x00000014, 0x00060159, 0x00000007, 0x00000017, 0x0000000f,
+    0x00000012, 0x00000015, 0x00070050, 0x00000008, 0x00000018, 0x00000016, 0x00000017, 0x00000012, 0x00000012, 0x0003003e, 0x00000003, 0x00000018,
+    0x000100fd, 0x00010038,
+};
 // SPV_PFB_FRAG  int t = int(rec.h[idx] & 0xFFFFFu); a = texture(sampler2D(pool[nonuniformEXT(t)], samp[0]), ...); a += the same ID with samp[1];
 //               for (i < idx) a += texture(sampler2D(pool[nonuniformEXT(t + i)], samp[0]), ...); c = idx > 3u ? a : a * 2.0   (3 reads)
 // SPV_PFB_DISCARD  one read of pool[t], then if (a.w < 0.5) discard   (a discard of its own: no early depth tests)
@@ -411,6 +427,28 @@ int main(void) {
         }
         if (d) closedir(d);
         printf("t_android_spvpatch: %d modules rewritten, %d refused in %s\n", done, refused, dir);
+    }
+    {   // one-lane fragment: SubgroupLocalInvocationId uses FragCoord quad lane and float OpGroupNonUniformShuffle uses OpDPdxFine/OpDPdyFine (no Subgroup ops left)
+        size_t sn = 0; int ch = 0; uint32_t *sg = vka_spv_subgroup_single(SPV_QUAD_FRAG, sizeof SPV_QUAD_FRAG / 4, &sn, &ch, err, sizeof err);
+        CHECK(sg && ch, "one-lane fragment rewrite made (%s)", err);
+        if (sg) {
+            CHECK(count_op(sg, sn, 345) == 0, "no OpGroupNonUniformShuffle left (%d)", count_op(sg, sn, 345));
+            // fine derivatives: a coarse one (OpDPdx / OpDPdy, the driver's choice) is the same for the whole quad and gives one row the wrong neighbour
+            // each quad read moves two 16-bit halves; each half takes the other column (dx), the other row (dy) and the other row's other column (dy of the first)
+            CHECK(count_op(sg, sn, 210) == 4, "OpDPdxFine: one per half of each float shuffle (%d)", count_op(sg, sn, 210));
+            CHECK(count_op(sg, sn, 211) == 8, "OpDPdyFine: two per half of each float shuffle (%d)", count_op(sg, sn, 211));
+            CHECK(count_op(sg, sn, 207) == 0 && count_op(sg, sn, 208) == 0, "no coarse-or-unspecified OpDPdx / OpDPdy (%d, %d)", count_op(sg, sn, 207), count_op(sg, sn, 208));
+            int has_dc = 0;
+            for (size_t i = 5; i < sn; i += sg[i] >> 16) if ((sg[i] & 0xffff) == 17 && sg[i + 1] == 51) has_dc = 1;
+            CHECK(has_dc, "OpCapability DerivativeControl declared");
+            CHECK(count_op(sg, sn, 109) >= 2, "OpConvertFToU emitted for FragCoord quad lane (%d)", count_op(sg, sn, 109));
+            int has_fc = 0;
+            for (size_t i = 5; i < sn; i += sg[i] >> 16)
+                if ((sg[i] & 0xffff) == 71 && (sg[i] >> 16) >= 4 && sg[i + 2] == 11 && sg[i + 3] == 15) has_fc = 1;
+            CHECK(has_fc, "BuiltIn FragCoord declared");
+            if (val) CHECK(validate(sg, sn, "one-lane frag quad"), "one-lane frag quad module valid");
+            free(sg);
+        }
     }
     const char *gs = getenv("DM_VK_GS_SPV");
     if (gs) {

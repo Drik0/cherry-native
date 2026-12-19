@@ -144,12 +144,11 @@ class IndexedFragmentInterpolation(unittest.TestCase):
                     self.assertIn(f'OpDecorate {locations.get(2)} NoPerspective', mixed)
                     self.assertNotRegex(mixed, rf'OpDecorate {re.escape(locations[0])} (Flat|NoPerspective)')
                     self.assertEqual(len(locations), 16 if indexed else 3)
-                    self.assertEqual('OpVariable %_ptr_Private__arr_v4float_uint_16 Private' in mixed,
-                                     indexed)
+                    self.assertNotIn('_arr_v4float_uint_16', mixed)   # one variable per location, no array of them
             with self.subTest(shader=make_shader.__name__, modes='uniform'):
                 uniform = self.translate(make_shader({0: 0xaa, 1: 0xaa, 2: 0xaa}), arch)
-                self.assertIn('OpVariable %_ptr_Input__arr_v4float_uint_16 Input', uniform)
-                self.assertNotIn('OpVariable %_ptr_Private__arr_v4float_uint_16 Private', uniform)
+                self.assertNotIn('_arr_v4float_uint_16', uniform)
+                self.assertIn('OpSwitch', uniform)   # the location read through a register
 
 
 if __name__ == '__main__':

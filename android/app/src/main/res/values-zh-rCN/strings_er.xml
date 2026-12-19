@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ELDEN RING's own settings (EldenSettings) and the join screen's Docked button (CtrlScreen) -->
+<resources>
+    <string name="er_output">游戏输出</string>
+    <string name="er_scene">3D 场景</string>
+    <string name="er_scene_dynamic">动态（游戏自身设置）</string>
+    <string name="er_default">默认</string>
+    <string name="er_next_start">越低 GPU 负担越小。下次启动时生效。</string>
+    <string name="er_fps60">引擎以 60 fps 计时</string>
+    <string name="er_fps60_on">游戏按 60 fps 推进。下次启动时生效。</string>
+    <string name="er_fps60_off">游戏保留自身的 30 或 40 fps 限制。</string>
+    <string name="ctrl_dock">切换到底座模式</string>
+    <string name="ctrl_dock_hint">游戏再次要求连接手柄：部分游戏在掌机模式下只接受一名玩家。请切换到底座模式，然后按 OK。</string>
+</resources>

@@ -375,6 +375,17 @@ class _Reads:
     def __exit__(self, *args): pass
 
 
+class _BytesMap(_mmap.mmap):
+    # Match bytes and the virtual _Map for multi-byte shader marker searches.
+    def __contains__(self, value): return self.find(value) >= 0
+
+
+def mapped_bytes(f):   # PEANUTS: as the Switch 2 tree's romfs.py
+    fd = f.fileno()
+    if fd in _fd_ranges: return mmap.mmap(fd, 0, access=_mmap.ACCESS_READ)
+    return _BytesMap(fd, 0, access=_mmap.ACCESS_READ)
+
+
 class _Mmap:
     @staticmethod
     def whole(f):

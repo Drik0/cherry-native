@@ -54,7 +54,15 @@ class Wiring(unittest.TestCase):
         ga, svc = (main / 'GameActivity.java').read_text(encoding='utf-8'), (J / 'ondevice/java/dev/nxnative/android/LayerService.java').read_text(encoding='utf-8')
         self.assertIn('"DM_VK_LAYER=0"', ga)   # Shaders while playing off
         self.assertIn('if (!runLayer) return;', ga)   # no watcher then: the switch as the host got it at the start (the in-game panel's switch is for the next start)
-        self.assertIn('runLayer ? LayerGuard.dropCovered(layerRoot, hostLib, id) : 0', ga); self.assertIn('ShaderLibs.hostLibrary(', ga)
+        worker = ga.split('private void prepareLayer(', 1)[1].split('private void start()', 1)[0]
+        scan, resume = worker.split('new Thread(() -> {', 1)[1].split('ui.post(() -> {', 1)
+        self.assertIn('LayerDir.tidy(', scan)
+        self.assertIn('ShaderLibs.hostLibrary(', scan)
+        self.assertIn('enabled ? LayerGuard.dropCovered(root, hostLib, id) : 0', scan)
+        self.assertLess(resume.index('isDestroyed()'), resume.index('layerReady = true'))
+        self.assertLess(resume.index('layerReady = true'), resume.index('start();'))
+        launch = ga.split('private void start()', 1)[1]
+        self.assertLess(launch.index('if (!layerReady) { prepareLayer(id, packDir, temp); return; }'), launch.index('PickedNup.detachedFd'))
         sp = (main / 'SidePanel.java').read_text(encoding='utf-8')
         self.assertIn('Advanced › Shaders while playing', sp); self.assertNotIn('CheckBox', sp[sp.index('private void shaderRows'):sp.index('private void general')]); self.assertIn('layerShown()', sp)
         self.assertIn('new LayerWatch(this, titleId(), layerRoot,', ga)   # the layer folder itself (LayerWatch no longer adds shader_layer to it)
@@ -404,6 +412,11 @@ class Pending(unittest.TestCase):
             self.assertEqual(self.java('verifyonly', d / 'layer', d / 'none.lib', game), 'false ', 'no library read: nothing is verify-only')
             (d / 'layer/lib/v-v1/built.tsv').write_text(f'{a}\tok\tv1\n{c}\tfail\tv1\n')
             self.assertEqual(self.java('toverify', d / 'layer', lib, game, 'v1'), b, 'what is left to verify: a failure of this version settles its request (the background verify counts these)')
+            table = d / 'layer/lib/v-v1/built.tsv'
+            table.write_text(''.join(f'{k}\tok\tv1\n' for k in (a, b, c, p, m)))
+            self.assertEqual(self.java('toverify', d / 'layer', lib, game, 'v1'), '', 'a fully settled title needs no verification')
+            table.write_text(''.join(f'{k}\tok\tv1\n' for k in (a, b, c, m)))
+            self.assertEqual(self.java('toverify', d / 'layer', lib, game, 'v1'), '', 'a settled missing mate still makes p a real build')
             (lib.parent / 'sampled-keep.json').write_text('{}')
             self.assertEqual(self.java('kept', lib), 'true')
             self.assertEqual(self.java('drop', d / 'layer', lib, game), '0', 'a kept library: the requests are the verification, none is dropped')
@@ -416,20 +429,32 @@ class Pending(unittest.TestCase):
             self.assertEqual(sorted(f.name[:16] for f in r.glob('*.ctl')), sorted([m, p]))
         finally: shutil.rmtree(d, ignore_errors=True)
 
+    def test_only_missing_shaders_start_a_build_in_the_game(self):
+        """Even after a failed retry interval a playable library never starts the verifier from the game."""
+        w = (J / 'main/java/dev/nxnative/android/LayerWatch.java').read_text(encoding='utf-8')
+        tick = w[w.index('private void tick()'):]
+        self.assertEqual(tick.count('ctx.startService('), 1)
+        self.assertIn('LayerStatus.buildDue(n,', tick)
+        self.assertNotIn('EXTRA_VERIFY', tick)
+
+    def test_verifier_budget(self):
+        """Played shader verification yields to the battery, current load and a reserve above Android's kill threshold."""
+        def pause(idle=True, running=False, screen=True, power_save=False, charging=True, heat=0, headroom='NaN',
+                  low=False, available=4096, threshold=512):
+            return self.java('checkpause', idle, running, screen, power_save, charging, heat, headroom, low, available, threshold)
+        self.assertEqual(pause(), '-')
+        self.assertEqual(pause(charging=False), 'unplugged')
+        self.assertEqual(pause(idle=False, charging=False), '-', 'initial sample may run on battery')
+        self.assertEqual(pause(available=1535), 'memory')
+        self.assertEqual(pause(available=1536), '-')
+        self.assertEqual(pause(running=True, available=1100), '-', 'room for the one worker already running')
+        for args in ({'low': True}, {'available': 1023}, {'available': 196}, {'heat': 2}, {'headroom': 0.85},
+                     {'screen': False}, {'power_save': True}):
+            for idle in (False, True):
+                self.assertNotEqual(pause(idle, True, **args), '-', args)
+
     def test_verify_cadence(self):
-        """A kept library's verify runs (android/SHADERS.md "Verify what is played"). In the game: not before two minutes, then back to back (5 s after the last start, never
-        while its marker is fresh), a minute after one that verified none, only when nothing is missing and the phone is calm. With no game (the launcher's background verify,
-        LayerService run after run): a running game, a stop, a Prepare job, a low battery or a full layer end it before its next run"""
-        A, G, S = 120000, 5000, 60000
-        self.assertEqual(self.java('verifydue', 10, 0, 'false', A, G, 'false', 'true'), 'true')
-        self.assertEqual(self.java('verifydue', 10, 0, 'false', A - 1, G, 'false', 'true'), 'false', 'the game has run under two minutes')
-        self.assertEqual(self.java('verifydue', 10, 0, 'false', A, G - 1, 'false', 'true'), 'false', 'a short gap after the last start')
-        self.assertEqual(self.java('verifydue', 10, 0, 'false', A, G, 'true', 'true'), 'false', 'the last run verified none: the slow pace')
-        self.assertEqual(self.java('verifydue', 10, 0, 'false', A, S, 'true', 'true'), 'true')
-        self.assertEqual(self.java('verifydue', 10, 0, 'true', A, S, 'false', 'true'), 'false', 'a run (its marker) is still on')
-        self.assertEqual(self.java('verifydue', 10, 1, 'false', A, S, 'false', 'true'), 'false', 'missing shaders come first')
-        self.assertEqual(self.java('verifydue', 10, 0, 'false', A, S, 'false', 'false'), 'false', 'not calm (warm, or a pause)')
-        self.assertEqual(self.java('verifydue', 0, 0, 'false', A, S, 'false', 'true'), 'false', 'nothing to verify')
+        """A game, a stop, a Prepare job, pressure or no remaining work ends idle verification."""
         stop = lambda game='false', asked='false', job='false', pause='-', full='false', left=100, none='false': self.java('idlestop', game, asked, job, pause, full, left, none)
         self.assertEqual(stop(), '-', 'no game, much left, a calm phone: the next run goes')
         self.assertEqual(stop(game='true'), 'a game runs')
@@ -440,33 +465,31 @@ class Pending(unittest.TestCase):
         self.assertEqual(stop(left=0), 'nothing left to verify')
         self.assertEqual(stop(none='true'), 'the last run verified none')
         self.assertEqual(stop(game='true', left=0), 'a game runs', 'a game wins over every other reason')
-        # with no game the worker count is LayerGuard.procs's for what is left: a calm phone with many left takes half the cores (2 to 3), a warm one 1
-        self.assertEqual(self.java('procs', 8, 0, 3000), '3'); self.assertEqual(self.java('procs', 8, 3, 3000), '1')
 
     def test_background_verify_wired(self):
-        """The launcher starts the background verify of a kept library from the card's check, as a foreground service, holds it while a game, a check, a Prepare job or a build
-        runs, and stops it at Play; the service goes on run after run with a larger batch and stops when a game runs; the game's watcher keeps one worker"""
+        """Only a visible launcher can queue verification. Both the launcher and the worker check resources."""
         od = (J / 'ondevice/java/dev/nxnative/android/Ondevice.java').read_text(encoding='utf-8')
         svc = (J / 'ondevice/java/dev/nxnative/android/LayerService.java').read_text(encoding='utf-8')
         lw = (J / 'main/java/dev/nxnative/android/LayerWatch.java').read_text(encoding='utf-8')
         ma = (J / 'main/java/dev/nxnative/android/MainActivity.java').read_text(encoding='utf-8')
         self.assertIn('Ondevice.keptVerify(this, new File(g.packDir), g.titleId)', ma)
         self.assertIn('ShaderLibs.keptVerifies(lib)', od); self.assertIn('k.toVerify(root, BuildConfig.NX_DMSH_VK_CHAIN)', od)
-        self.assertIn('SampleQueue.holdReason(sinceStart, gameRunning(c), busy, LayerWatch.backgroundCalm(c), now, verifyNotBefore)', od)
+        self.assertIn('LayerWatch.checkPause(c, true, false)', od)
+        self.assertIn('if (!launcherVisible', od)
+        self.assertIn('sampleUi.removeCallbacks(VERIFY_RUN)', od[od.index('static void pause(MainActivity'):])
         self.assertIn('putExtra(LayerService.EXTRA_IDLE, true)', od); self.assertIn('c.startForegroundService(i);', od[od.index('private static void startVerify'):])
         self.assertIn('if (verifyRunning != null) stopVerify(sampleCtx);', od[od.index('static void playTakesLead'):])   # Play stops it
         self.assertIn('busyNow() || verifyRunning != null', od)   # a sampled check does not start beside it
         self.assertIn('if ((isSample || idle) && !foreground())', svc)   # the sample check's foreground (dataSync) and notification
         self.assertNotIn('putExtra(LayerWatch.EXTRA_WARM_OK', od[od.index('private static void startVerify'):od.index('private static void stopVerify')])   # the service's pause is then the background rule (battery only)
-        self.assertIn('wakeLock("nxnative:verify")', svc)
-        self.assertIn('LayerGuard.idleVerifyStop(Ondevice.gameRunning(this), sampleStop, PackLock.layerStopAsked(), LayerWatch.backgroundPause(this), used > quota, left,', svc)
-        self.assertIn('if (Ondevice.gameRunning(this)) { sampleStop = true;', svc)   # its own look at a game started from elsewhere
+        self.assertNotIn('wakeLock(', svc)
+        self.assertIn('LayerWatch.checkPause(this, idle, false)', svc)
+        self.assertIn('LayerWatch.checkPause(this, idle, true)', svc)
+        self.assertIn('LayerGuard.idleVerifyStop(', svc)
+        self.assertIn('build(game, root, quota, 1, keptDir, true)', svc)
         self.assertIn('"--verify-batch", Integer.toString(LayerGuard.VERIFY_BATCH_IDLE), "--xlate-batch", Integer.toString(LayerGuard.VERIFY_XLATE_IDLE)', svc)
-        self.assertIn('if (idle) sampleEngine = engine;', svc)   # EXTRA_STOP and onTimeout interrupt it
-        self.assertIn('LayerGuard.procs(Runtime.getRuntime().availableProcessors(), LayerWatch.thermal(this), left, LayerWatch.headroom(this))', svc)
-        self.assertIn('LayerGuard.verifyDue(nVerify, n, busy, now - startedAt, now - lastVerify,', lw)
-        self.assertIn('.putExtra(EXTRA_PROCS, 1).putExtra(EXTRA_WARM_OK, false).putExtra(EXTRA_KEPT, keptFolder.getPath()).putExtra(EXTRA_VERIFY, true)', lw)   # one worker in the game
-        self.assertIn('VERIFY_AFTER_MS = LayerGuard.VERIFY_AFTER_MS', lw); self.assertNotIn('VERIFY_EVERY_MS', lw)
+        self.assertIn('if (idle) sampleEngine = engine;', svc)
+        self.assertNotIn('EXTRA_VERIFY', lw)
 
     @staticmethod
     def whole_library(path, game, keys, abi=b'abcdef012345', cut=0):

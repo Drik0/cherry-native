@@ -282,7 +282,13 @@ static void test_walk(void) {
         CHECK(r[9].what == VKA_R_NULL && r[10].what == VKA_R_TEX && r[10].tid == 7 && r[10].sid == (3 | 11) && r[10].elem == 1 && r[11].what == VKA_R_NULL,
               "c2 array: %d %d/%d %d", r[9].what, r[10].tid, r[10].sid, r[11].what);
         CHECK(r[12].what == VKA_R_SUPPORT, "support");
-        CHECK(pool, "a pool record marks the draw as using set 1");
+        CHECK(pool == VKA_USES_POOL, "a pool record marks the draw as using set 1");
+    }
+    {   // images picked at run time (The Witcher 3 on the Switch 2): no descriptor of set 0, and the replay is told to make the registered images
+        dmsh_vk_bind ip = {.kind = DMSH_VK_KIND_IMG_POOL, .desc = 3, .binding = DMSH_VK_POOL_IMG_BINDING, .set = DMSH_VK_SET_POOL, .flags = DMSH_VK_BF_RW};
+        dmsh_vk_entry ei = {.stage = DMSH_VK_STAGE_CS, .bind_count = 1};
+        int up = 0, ni = vka_walk(&s, 5, &ei, &ip, 0, 64, rd, NULL, r, 32, &up, why, sizeof why);
+        CHECK(!ni && up == (VKA_USES_POOL | VKA_USES_IMG_POOL), "image pool: %d results, uses %d", ni, up);
     }
     // An array of handles in a uniform buffer (BindlessToArray, Fire Emblem Fortune's Weave's c[14][8 i + 0x340] cube maps): element k is the handle at the base + 8k, its sampler from the same word
     {
@@ -351,7 +357,18 @@ static void test_walk(void) {
     memcpy(&w, d + DMSH_C2_SAMP + 40, 4); CHECK(w == 11u << 20, "c2 sampler slot 5");
     s.tex[1][1] = 107 | 203u << 20;
     vka_drv_fill(&s, 1, 2, 1, d); memcpy(&w, d + DMSH_C2_TEX + 8, 4); CHECK(w == (7 | 3u << 20), "c2 of a pool reader holds the game's own IDs: %#x", w);
-    s.push[0][4] = 0x5a; vka_drv_fill(&s, 0, DMSH_PUSH_BANK, 0, d); CHECK(d[4] == 0x5a && vka_drv_size(DMSH_PUSH_BANK) == DMSH_PUSH_SIZE, "push block");
+    s.push.graphics[4] = 0x5a; vka_drv_fill(&s, 0, DMSH_PUSH_BANK, 0, d); CHECK(d[4] == 0x5a && vka_drv_size(0, DMSH_PUSH_BANK) == 6 * DMSH_PUSH_SIZE && !d[5 * DMSH_PUSH_SIZE], "push block");
+    uint32_t handle = 17;
+    CHECK(nvn_push_write(&s.push, 0, 5 * DMSH_PUSH_SIZE, &handle, 4) && nvn_push_write(&s.push, 1, DMSH_PUSH_SIZE, &handle, 4), "push tables");
+    CHECK(!nvn_push_range(0, 6, 0, 4) && !nvn_push_range(1, 2, 0, 4) && !nvn_push_range(1, 1, UINT64_MAX, 4) &&
+          !nvn_push_write(&s.push, 0, DMSH_PUSH_SIZE - 1, &handle, 4), "invalid push ranges");
+    vka_drv_fill(&s, 1, DMSH_PUSH_BANK, 0, d);
+    CHECK(vka_drv_size(1, DMSH_PUSH_BANK) == 6 * DMSH_PUSH_SIZE && d[4] == 0x5a && !d[DMSH_PUSH_SIZE] && d[5 * DMSH_PUSH_SIZE] == 17, "pixel table");
+    vka_drv_fill(&s, 5, DMSH_PUSH_BANK, 0, d);
+    CHECK(vka_drv_size(5, DMSH_PUSH_BANK) == 2 * DMSH_PUSH_SIZE && !d[4] && d[DMSH_PUSH_SIZE] == 17, "compute table");
+    dmsh_vk_bind pushed = {.kind = DMSH_VK_KIND_IMG_UBO, .desc = 3, .count = 1, .reg = DMSH_PUSH_BANK - 3, .off = DMSH_PUSH_SIZE};
+    n = vka_walk(&s, 5, &ec, &pushed, 0, 16, NULL, NULL, r, 32, NULL, why, sizeof why);
+    CHECK(n == 1 && r[0].tid == 17 + s.tex_base, "compute image in second push block");
     static uint8_t sup[65536]; vka_support_fill(sup, sizeof sup); float one; memcpy(&one, sup + 192 + 16 * 72, 4); CHECK(one == 1.0f && sup[0] == 0, "support buffer");
     CHECK(vka_vk_stage(1) == DMSH_VK_STAGE_FS && vka_vk_stage(2) == DMSH_VK_STAGE_GS && vka_nvn_stage(DMSH_VK_STAGE_TCS) == 3 && vka_nvn_stage(vka_vk_stage(4)) == 4, "stage maps");
     CHECK(vka_vk_stage(6) == DMSH_VK_STAGE_TS && vka_vk_stage(7) == DMSH_VK_STAGE_MS && vka_nvn_stage(DMSH_VK_STAGE_TS) == 6 && vka_nvn_stage(DMSH_VK_STAGE_MS) == 7
