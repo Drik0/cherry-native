@@ -70,7 +70,7 @@ Free storage: a game needs room for its shaders and pack, about 1.3× the size o
 
 ## Supported games
 
-- **Switch 1:** 222 games. 202 come from our library (Peanuts Native's profiles plus our own fixes); the 20 listed first came from Banana Native in 350 and have not been tested in Cherry yet.
+- **Switch 1:** 222 games. 202 come from our library (Peanuts Native's profiles plus our own fixes); the 20 listed first came from Banana Native in 351 and have not been tested in Cherry yet.
 - **Switch 2:** the games under *Switch 2* are supported and tested on Android phones.
 - **Switch 2, tested with problems:** games players ran on Android that do not look or run right yet.
 - **Switch 2, experimental:** more Switch 2 games are in the app, with no report of them starting on Android yet. They are listed under
@@ -107,9 +107,9 @@ These left the experimental list: the developer or a player ran them on an Andro
 | Resident Evil 4 | `0400569027BF4000` | v131072 | Runs, gameplay reached. The scene is still far too dark and some GPUs stop on a hang | the developer, [DrMarte-67](https://github.com/DrMarte-67) |
 | ELDEN RING Tarnished Edition | `0400F5802371E000` | v0 (1.0.1) | Tested on a Snapdragon phone. Has its own settings page, from Elden Native | the developer |
 | The Witcher 3: Wild Hunt — Nintendo Switch 2 Edition | `040012F028BC2000` | v0 (5.01) | Runs, gameplay reached (about 10 fps). HUD, text and minimap are right; lighting is wrong (black and white scene) | the developer |
-| Xenoblade Chronicles: Definitive Edition – Nintendo Switch 2 Edition | `0400FF500E34A001` | v0 (2.0.0) | Crashed at start on 349. Fixed in 350, waiting for a new test | [halasik3](https://github.com/halasik3) |
-| PRAGMATA | `0400C76024710000` | v196608 | Crashed at start on 349. Fixed in 350, waiting for a new test | [xxxnas](https://github.com/xxxnas), [dazziboo-ctrl](https://github.com/dazziboo-ctrl), [viva-dany-lgtm](https://github.com/viva-dany-lgtm) |
-| Stellar Blade Complete Edition | `0400341027E14000` | v0 (1.0.0) | Crashed at start on 349. The 350 memory fix may help, not confirmed | [dazziboo-ctrl](https://github.com/dazziboo-ctrl) |
+| Xenoblade Chronicles: Definitive Edition – Nintendo Switch 2 Edition | `0400FF500E34A001` | v0 (2.0.0) | Crashed at start on 349. Fixed in 351, waiting for a new test | [halasik3](https://github.com/halasik3) |
+| PRAGMATA | `0400C76024710000` | v196608 | Crashed at start on 349. Fixed in 351, waiting for a new test | [xxxnas](https://github.com/xxxnas), [dazziboo-ctrl](https://github.com/dazziboo-ctrl), [viva-dany-lgtm](https://github.com/viva-dany-lgtm) |
+| Stellar Blade Complete Edition | `0400341027E14000` | v0 (1.0.0) | Crashed at start on 349. The 351 memory fix may help, not confirmed | [dazziboo-ctrl](https://github.com/dazziboo-ctrl) |
 
 ### Switch 2, experimental (not confirmed on Android)
 
@@ -152,26 +152,26 @@ These games are in the APK, but we have no report of them starting on Android ye
 
 | Game | Title ID | Game update |
 |---|---|---|
-| Apollo Justice: Ace Attorney Trilogy | `010020D01B890000` | v65536 (new in 350, not tested in Cherry) |
-| Bloodstained: Curse of the Moon 2 | `01004680124E6000` | v327680 (new in 350, not tested in Cherry) |
-| Cytus α | `010063100B2C2000` | v393216 (new in 350, not tested in Cherry) |
-| FINAL FANTASY V | `0100AA201415C000` | v393216 (new in 350, not tested in Cherry) |
-| FINAL FANTASY VI | `0100AA001415E000` | v458752 (new in 350, not tested in Cherry) |
-| It Takes Two | `010092A0172E4000` | v196608 (new in 350, not tested in Cherry) |
-| Kirby's Dream Buffet | `0100A8E016236000` | v0 (new in 350, not tested in Cherry) |
-| Mario Golf: Super Rush | `0100C9C00E25C000` | v262144 (new in 350, not tested in Cherry) |
-| Metroid Prime 4: Beyond | `010019A01E2F2000` | v131072 (new in 350, not tested in Cherry) |
-| Overcooked! All You Can Eat | `0100F28011892000` | v786432 (new in 350, not tested in Cherry) |
-| Persona 5 Tactica | `010087701B092000` | v262144 (new in 350, not tested in Cherry) |
-| Princess Peach: Showtime! | `01007A3009184000` | v0 (new in 350, not tested in Cherry) |
-| ROMANCE OF THE THREE KINGDOMS XIV: Diplomacy and Strategy Expansion Pack | `0100ED7012DB2000` | v458752 (new in 350, not tested in Cherry) |
-| Sonic Superstars | `01008F701C074000` | v327680 (new in 350, not tested in Cherry) |
-| South Park: The Stick of Truth | `010095300B6A4000` | v65536 (new in 350, not tested in Cherry) |
-| Super Mario 3D All-Stars | `010049900F546000` | v393216 (new in 350, not tested in Cherry) |
-| Super Nintendo Entertainment System – Nintendo Classics | `01008D300C50C000` | v1966080 (new in 350, not tested in Cherry) |
-| The Binding of Isaac: Rebirth | `01009BC00C38A000` | v0 (new in 350, not tested in Cherry) |
-| The Rogue Prince of Persia | `01008D9022462000` | v262144 (new in 350, not tested in Cherry) |
-| Twelve Minutes | `0100CD701434C000` | v0 (new in 350, not tested in Cherry) |
+| Apollo Justice: Ace Attorney Trilogy | `010020D01B890000` | v65536 (new in 351, not tested in Cherry) |
+| Bloodstained: Curse of the Moon 2 | `01004680124E6000` | v327680 (new in 351, not tested in Cherry) |
+| Cytus α | `010063100B2C2000` | v393216 (new in 351, not tested in Cherry) |
+| FINAL FANTASY V | `0100AA201415C000` | v393216 (new in 351, not tested in Cherry) |
+| FINAL FANTASY VI | `0100AA001415E000` | v458752 (new in 351, not tested in Cherry) |
+| It Takes Two | `010092A0172E4000` | v196608 (new in 351, not tested in Cherry) |
+| Kirby's Dream Buffet | `0100A8E016236000` | v0 (new in 351, not tested in Cherry) |
+| Mario Golf: Super Rush | `0100C9C00E25C000` | v262144 (new in 351, not tested in Cherry) |
+| Metroid Prime 4: Beyond | `010019A01E2F2000` | v131072 (new in 351, not tested in Cherry) |
+| Overcooked! All You Can Eat | `0100F28011892000` | v786432 (new in 351, not tested in Cherry) |
+| Persona 5 Tactica | `010087701B092000` | v262144 (new in 351, not tested in Cherry) |
+| Princess Peach: Showtime! | `01007A3009184000` | v0 (new in 351, not tested in Cherry) |
+| ROMANCE OF THE THREE KINGDOMS XIV: Diplomacy and Strategy Expansion Pack | `0100ED7012DB2000` | v458752 (new in 351, not tested in Cherry) |
+| Sonic Superstars | `01008F701C074000` | v327680 (new in 351, not tested in Cherry) |
+| South Park: The Stick of Truth | `010095300B6A4000` | v65536 (new in 351, not tested in Cherry) |
+| Super Mario 3D All-Stars | `010049900F546000` | v393216 (new in 351, not tested in Cherry) |
+| Super Nintendo Entertainment System – Nintendo Classics | `01008D300C50C000` | v1966080 (new in 351, not tested in Cherry) |
+| The Binding of Isaac: Rebirth | `01009BC00C38A000` | v0 (new in 351, not tested in Cherry) |
+| The Rogue Prince of Persia | `01008D9022462000` | v262144 (new in 351, not tested in Cherry) |
+| Twelve Minutes | `0100CD701434C000` | v0 (new in 351, not tested in Cherry) |
 | 13 Sentinels: Aegis Rim | `01003FC01670C000` | 1.10 |
 | Advance Wars 1+2: Re-Boot Camp | `0100300012F2A000` | 1.0.0 (base) |
 | AI: THE SOMNIUM FILES - nirvanA Initiative | `0100713016CCC000` | 1.0.2 |

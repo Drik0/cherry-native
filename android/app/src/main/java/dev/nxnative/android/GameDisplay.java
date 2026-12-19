@@ -107,7 +107,7 @@ final class GameDisplay {
     // A Switch 1 game's choice, else Settings › Switch 1's default (keys "s1_<key>"), else the app's; Switch 2's defaults are the plain keys (str)
     static final String S1 = "s1_";
     static String s1Str(SharedPreferences sp, String key, String id, String dflt) { return sp.getString(gk(key, id), sp.getString(S1 + key, dflt)); }
-    static String s1Mode(SharedPreferences sp, String id) { String m = s1Str(sp, K_MODE, id, DOCK); return HANDHELD.equals(m) ? HANDHELD : DOCK; }   // 317: Docked by default, as Peanuts and the console in its dock
+    static String s1Mode(SharedPreferences sp, String id) { if (EldenSettings.on(id)) return DOCK; /* 352: docked only (EldenSettings) */ String m = s1Str(sp, K_MODE, id, DOCK); return HANDHELD.equals(m) ? HANDHELD : DOCK; }   // 317: Docked by default, as Peanuts and the console in its dock
     static int s1Vrs(SharedPreferences sp, String id) {   // 0 or 2 (275 item 7); 316: always 0, the per-pass VRS broke the picture of every game (no VRS row for these games)
         if (id != null) return 0;
         if ("wide".equals(s1Str(sp, K_COVER, id, "light"))) return 0;
@@ -495,7 +495,7 @@ final class GameDisplay {
     static void s1Rows(Context a, String id, java.util.function.Consumer<Ui.Setting> picture, Runnable done, boolean withMode) {
         SharedPreferences sp = Prefs.of(a);
         int mi = DOCK.equals(s1Mode(sp, id)) ? 1 : 0; String mo = S1_MODES[mi];
-        if (withMode) picture.accept(new Ui.Setting(a, "🎮", titleMode(), v -> choose(a, titleMode(), s1ModeNames(), mi, w -> { s1SetMode(a, id, w == 1); done.run(); }))
+        if (withMode && !EldenSettings.on(id)) picture.accept(new Ui.Setting(a, "🎮", titleMode(), v -> choose(a, titleMode(), s1ModeNames(), mi, w -> { s1SetMode(a, id, w == 1); done.run(); }))
                 .value(s1ModeNames()[mi]).chevron(a));   // 319: no note (it changes live; the old text said otherwise)
         if (!(a instanceof GameActivity) && s2Factor(id)) picture.accept(new Ui.Setting(a, "🖼️", titleRes(), v -> {   // 324: the scale only in the game settings; 327: on Switch 2 only where it really scales
             String[] l = new String[S1_FACTORS.length]; for (int i = 0; i < l.length; i++) l[i] = s1Label(sp, id, mo, S1_FACTORS[i]);

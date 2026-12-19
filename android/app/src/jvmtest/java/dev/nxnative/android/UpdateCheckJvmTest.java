@@ -238,7 +238,7 @@ public final class UpdateCheckJvmTest {
         eq("stable", UpdateCheck.channel(null, false), "small fixes off before channels: Stable");
         eq("hotfix", UpdateCheck.channel(null, true), "small fixes on before channels: Hotfix");
         eq(UpdateCheck.DEFAULT_CHANNEL, UpdateCheck.channel(null, null), "never chosen: the default");
-        eq("stable", UpdateCheck.DEFAULT_CHANNEL, "the default is Stable: weekly releases and critical fixes; hotfixes are opt-in");
+        eq("hotfix", UpdateCheck.DEFAULT_CHANNEL, "the default is Hotfix (352): a fix reaches everyone who did not choose Stable");
         eq(UpdateCheck.DEFAULT_CHANNEL, UpdateCheck.channel("nightly", null), "an unknown stored value: the default");
         eq(true, UpdateCheck.skipsHotfix("stable"), "Stable skips hotfixes");
         // the Preview channel: previews are vX.Y.Z-preview tags (apps up to 0.3.45 read only vX.Y.Z, so they never see one); only Preview offers them

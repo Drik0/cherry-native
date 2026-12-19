@@ -10,6 +10,8 @@ import java.util.function.Consumer;
 /**
  * ELDEN RING's own settings: the game's output size, the size of its 3D scene and the engine's 60 fps timing. The host writes them into the launch image at start
  * (dm/host/elden_patch.h: DM_ER_OUTPUT, DM_ER_SCENE, DM_ER_TIMING), only for the main build it knows. The choices are those of Elden Native's EldenResolution.
+ * 352: the game runs docked only, as in Elden Native, with no Mode row (GameDisplay.s1Mode, ScreenMode.fixed): handheld renders at 1536x864 inside the 1920x1080
+ * output, a factor these patches leave out, and the picture came out dark or with lines.
  */
 final class EldenSettings {
     private EldenSettings() {}

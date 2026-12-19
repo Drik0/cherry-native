@@ -150,7 +150,7 @@ public final class SettingsSections {
                                 app("ui296_pop_up_size", "Pop-up size", "layers"), app("ui296_pop_ups_at_once", "Pop-ups at once", "layers"), app("ui296_pop_up_sound", "Pop-up sound", "sound")),
                         g("ui296_grp_notices", "Notices", app("ui_graphics_driver_notice", "Graphics driver notice", "driver"), app("ui_preparing_graphics_notice", "Preparing graphics notice", "hourglass"),
                                 app("ui_play_with_other_apps_sound", "Play with other apps' sound", "audio")),
-                        g("defb_grp_updates", "Updates", app("common_check_for_updates", "Check for updates", "download"), app("defb_update_channel", "Update channel", "download", "update_channel"),
+                        g("defb_grp_updates", "Updates", app("common_check_for_updates", "Check for updates", "download"), app("settings_auto_update_check", "Check for updates automatically", "download", "update_notify_off"), app("defb_update_channel", "Update channel", "download", "update_channel"),
                                 app("settings_backup_before_update", "Back up saves before updating", "download", "backup_before_update"), app("settings_player_wiki", "Player wiki", "info"),
                                 app("ui_app_update", "App update", "download"), app("ui_beta_updates", "Beta updates", "download"), app("ui_changelog", "Changelog", "info"))),
                 sec(t, c, "help", "defb_sec_help", "Help", "info", "defb_line_help", "Checks for this device, the log, and answers to common questions.",

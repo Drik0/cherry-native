@@ -140,4 +140,6 @@
     <string name="defb_cover_in_progress">正在处理</string>
     <string name="defb_cover_ready">就绪</string>
     <string name="defb_cover_update_later">稍后更新</string>
+    <string name="settings_auto_update_check">自动检查更新</string>
+    <string name="settings_auto_update_check_note">每次启动应用时检查。发现新版本会打开其页面，未经确认不会安装。</string>
 </resources>

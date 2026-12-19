@@ -283,7 +283,7 @@ final class UpdateCheck {
 
     /** The channel of a player who never chose one and never touched the older switch: STABLE (from 0.3.46, the first weekly release). Players who did
      *  choose (the channel, or Small fix updates switched off or back on) keep their choice */
-    static final String DEFAULT_CHANNEL = STABLE;
+    static final String DEFAULT_CHANNEL = HOTFIX;   // 352: Cherry has no weekly releases to wait for: a fix reaches everyone who did not choose Stable
 
     /**
      * The player's channel: the stored one when it names a channel, else the older switch's choice when it was ever set (smallFixes: null when never written),

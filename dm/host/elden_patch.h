@@ -34,7 +34,10 @@ static void elden_timing(module_t *m) {
 // pack and the original game files must remain usable with the default settings.
 static void elden_resolution(module_t *m) {
     if (strcmp(m->build_id, "ae47a0f46afa8322153bc8541855a908")) return;
-    const char *output = getenv("DM_ER_OUTPUT"), *scene = getenv("DM_ER_SCENE");
+    const char *output = getenv("DM_ER_OUTPUT"), *scene = getenv("DM_ER_SCENE"), *mode = getenv("DM_OPMODE");
+    // Handheld draws 1536x864 inside the output and multiplies every scale by 0.8 (main+0x2bcc030 reads the factor, main+0x2a73260 sets it): the constants below
+    // drop that factor, right only docked, where it is 1 (the launcher starts this game docked; a DM_OPMODE=0 line set by hand keeps the game's own sizes)
+    if (mode && !strcmp(mode, "0") && ((output && *output) || (scene && *scene))) { LOG("[RED] ER resolution: handheld mode, the output and scene sizes are left as the game's"); return; }
     if (output && (!strcmp(output, "720") || !strcmp(output, "900"))) {
         unsigned h = atoi(output), w = h * 16 / 9;
         uint32_t *size = m->size >= 0x4306808 ? (uint32_t *)(m->base + 0x4306800) : NULL;

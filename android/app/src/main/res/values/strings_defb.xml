@@ -149,6 +149,8 @@
     <string name="defb_cover_in_progress">in progress</string>
     <string name="defb_cover_ready">Ready</string>
     <string name="defb_cover_update_later">Update later</string>
+    <string name="settings_auto_update_check">Check for updates automatically</string>
+    <string name="settings_auto_update_check_note">Each time the app starts. A new version opens its page; nothing installs without your OK.</string>
 </resources>
 
 

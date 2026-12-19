@@ -3611,13 +3611,14 @@ SPOOL_OUT = int(os.environ.get('DM_SPLIT_SPOOL', 256 << 20))   # bytes: a loose 
 
 def spooled(blocks):
     """The decoded blocks as one buffer: bytes, or past SPOOL_OUT a mapping of a temporary file, so a large loose file is never held in memory whole"""
-    import tempfile, mmap
+    import tempfile
+    from romfs import mapped_bytes
     with tempfile.SpooledTemporaryFile(max_size=SPOOL_OUT) as t:
         for b in blocks: t.write(b)
         n = t.tell()
         if n <= SPOOL_OUT: t.seek(0); return t.read()
         t.rollover(); t.flush()
-        return mmap.mmap(t.fileno(), 0, access=mmap.ACCESS_READ)
+        return mapped_bytes(t)   # 352: not a bare mmap, where b'BNSH' in d is always False: Ocarina of Time's Model.Product.110 (320 MiB, 51,741 shaders) was passed over as a file without any
 
 def zstd_blocks(path, options):
     """A zstd file's frames decoded piece by piece (skippable and empty frames give nothing); a cut file is an error, as zstd.decompress makes it"""

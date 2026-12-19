@@ -37,4 +37,12 @@ class Spool(unittest.TestCase):
         Path(self.p).write_bytes(Z.compress(DATA)[:-9])
         with self.assertRaises(Z.ZstdError): ss.unzs(self.p)
 
+    def test_marker_search_past_spool(self):
+        """A marker is found in a mapped file as in bytes (a bare mmap answers False: Ocarina of Time lost its 51,741 model shaders)"""
+        d = ss.spooled([bytes(1 << 20), b'xxBNSH\0\0\0\0', bytes(1 << 20)])
+        self.assertNotIsInstance(d, bytes)
+        self.assertTrue(b'BNSH\0\0\0\0' in d and ss.may_hold_shaders(d))
+        self.assertFalse(b'BAHS' in d)
+
+
 if __name__ == '__main__': unittest.main()

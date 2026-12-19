@@ -823,6 +823,9 @@ public final class MainActivity extends Activity {
         LinearLayout upd = settingsCard(content);
         updateRow = new Ui.Setting(this, "🔄", Tx.s(R.string.common_check_for_updates), v -> Updater.checkNow(this)).chevron(this);
         upd.addView(updateRow.view);
+        upd.addView(new Ui.Setting(this, "🔔", Tx.s(R.string.settings_auto_update_check), null)   // 352: the start check's switch (off too after "stop notifying" on the release page)
+                .toggle(this, !Prefs.of(this).getBoolean("update_notify_off", false), (b, on) -> Prefs.of(this).edit().putBoolean("update_notify_off", !on).apply())
+                .value(Tx.s(R.string.settings_auto_update_check_note)).view);
         channelRow = Updater.channelSetting(this);   // Update channel: Stable, Hotfix or Preview; names a newer release on another channel
         upd.addView(channelRow.view);
         String runLine = Updater.runningBuild(Prefs.updateChannel(this));   // what kind of build this is: a preview or a hotfix says so; a weekly release says nothing

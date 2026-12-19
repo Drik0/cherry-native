@@ -150,6 +150,8 @@
     <string name="defb_cover_ready">Pronto</string>
     <string name="defb_cover_update_later">Atualizar depois</string>
     <string name="cherry_settings_about_note">O aplicativo, os jogos incluídos e as pessoas que o criaram.</string>
+    <string name="settings_auto_update_check">Procurar atualizações automaticamente</string>
+    <string name="settings_auto_update_check_note">Toda vez que o app abre. Uma versão nova mostra a página dela; nada é instalado sem o seu OK.</string>
 </resources>
 
 
