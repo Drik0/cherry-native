@@ -740,7 +740,7 @@ static int render_cfg_row(const char *build) {
 #include "elden_patch.h"   // ELDEN RING's build-gated patches (Elden Native)
 static void window_apply(module_t *m) {
     if (strcmp(m->name, "main") || m->nro || render_cfg_row(m->build_id)) return;
-    elden_resolution(m); elden_timing(m); elden_cutscene_guard(m);
+    elden_pools(m); elden_resolution(m); elden_timing(m); elden_cutscene_guard(m);
     const char *e = getenv("DM_WINDOW_SIZE");
     static const struct { const char *build; uint64_t wfn, hfn; unsigned w, h; } rows[] = DM_GAME_WINDOW_FN;
     int r = -1, own = !e || !*e || !strcmp(e, "original");

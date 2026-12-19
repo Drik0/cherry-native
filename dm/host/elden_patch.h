@@ -6,6 +6,16 @@
 // Tarnished Edition 1.0.1 uses a table indexed by flip mode minus four.
 // Elden Native's testing found mode 4 as a second limiter. Use mode 5's step for
 // both entries only on explicit opt-in. Host pacing remains independent.
+// The pack's pool patch (patches.py: pool 1 896 MiB, pool 3 1792 MiB) goes with one texture storage class, as in Elden Native; the game's own pools (2176 and 512 MiB)
+// go with the real classes (nvn_tex_storage_class). Both at once overflow pool 1 at world load, so the class follows the pool sizes this pack has
+extern int g_nvn_one_tex_class;   // hle_nvn.c
+static void elden_pools(module_t *m) {
+    if (strcmp(m->build_id, "ae47a0f46afa8322153bc8541855a908") || m->file_image_len < 0x2a69670) return;
+    uint32_t pool3 = *(const uint32_t *)(m->base + 0x2a6966c);
+    g_nvn_one_tex_class = pool3 != 0x52a4000cu;   // (MOVZ w12, 0x2000 lsl 16: the game's 512 MiB)
+    LOG("ER pools: texture pool word %08x, %s", pool3, g_nvn_one_tex_class ? "resized: one storage class" : "the game's own: real storage classes");
+}
+
 static void elden_timing(module_t *m) {
     const char *rate = getenv("DM_ER_TIMING");
     if (!rate || strcmp(rate, "60") || strcmp(m->build_id, "ae47a0f46afa8322153bc8541855a908")) return;
