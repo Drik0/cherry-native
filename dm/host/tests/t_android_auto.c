@@ -31,11 +31,9 @@ int main(void) {
     // ... running Ocarina of Time: map snapshot sub-blocks too; Qualcomm's driver does not take it
     n = vka_auto_rules(&(vka_auto_in){.driver_id = VKA_DRV_TURNIP, .game_oot = 1}, r, 16);
     CHECK((v = val(r, n, "DM_VK_MAPS_SUBBLOCK")) && !strcmp(v, "1") && n == 8, "Turnip, Ocarina of Time: map sub-blocks (%d rules)", n);
-    // ... on an Adreno 8xx: the kernel context's priority; not on Qualcomm's driver, which names its own
-    n = vka_auto_rules(&(vka_auto_in){.driver_id = VKA_DRV_TURNIP, .a8xx = 1}, r, 16);
-    CHECK((v = val(r, n, "DM_VK_KGSL_PRIO")) && !strcmp(v, "1") && n == 8, "Turnip, Adreno 8xx: context priority (%d rules)", n);
-    n = vka_auto_rules(&(vka_auto_in){.driver_id = VKA_DRV_QCOM, .a8xx = 1}, r, 16);
-    CHECK(!val(r, n, "DM_VK_KGSL_PRIO"), "Qualcomm, Adreno 8xx: no context priority");
+    // ... no rule for the kernel context's priority: DM_VK_KGSL_PRIO is the kernel's choice on every driver unless set
+    n = vka_auto_rules(&(vka_auto_in){.driver_id = VKA_DRV_TURNIP}, r, 16);
+    CHECK(!val(r, n, "DM_VK_KGSL_PRIO") && n == 7, "Turnip: no context priority (%d rules)", n);
     n = vka_auto_rules(&(vka_auto_in){.driver_id = VKA_DRV_QCOM, .game_oot = 1}, r, 16);
     CHECK(!val(r, n, "DM_VK_MAPS_SUBBLOCK"), "Qualcomm, Ocarina of Time: no map sub-blocks");
 

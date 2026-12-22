@@ -380,7 +380,7 @@ static int init_once(void) {
     static VkDeviceQueueCreateInfo qci = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueCount = 1, .pQueuePriorities = &prio};
     qci.queueFamilyIndex = V.qf;
     g_dci = (VkDeviceCreateInfo){VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f2, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci, .enabledExtensionCount = ndext, .ppEnabledExtensionNames = dext};
-    V.driver_id = (int)pdr0.driverID;   // (kg_ioctl reads it: the driver makes its kernel context inside vkCreateDevice)
+    V.driver_id = (int)pdr0.driverID;   // (vka_kgsl_before reads it)
     void vka_kgsl_before(int has_ext), vka_kgsl_after(int has_hint); vka_kgsl_before(x_ph);   // the kernel contexts the device's queue gets (the KGSL floor below)
     const VkAllocationCallbacks *vka_hostmem_device_callbacks(int driver_id);   // vka_hostmem.c: the arena on Qualcomm's driver (DM_VK_HOSTMEM_ARENA)
     if ((r = vk.vkCreateDevice(V.pd, &g_dci, vka_hostmem_device_callbacks((int)pdr0.driverID), &V.dev))) { VRED("vkCreateDevice %d", r); return 0; }
@@ -495,7 +495,7 @@ static int init_once(void) {
     }
     auto_log(&(vka_auto_in){.driver_id = V.driver_id, .qcom_old = V.qcom_old, .mesh_ext = mesh_ext, .memu = V.memu, .vin_dyn_ext = vin_dyn_ext,
                             .prof_one_lane = DM_GAME_NSUBGROUP_ONE_LANE, .prof_prepass_cut = DM_GAME_NMESH_PREPASS_CUT, .prof_oq_split = DM_GAME_OCCLUSION_SPLIT_PASS,
-                            .game_oot = !strcmp(DM_GAME_ID, "0400486024DEC000"), .a8xx = V.props.deviceID >> 24 == 0x44 || V.props.deviceID >> 24 == 8}, pdr.driverName);
+                            .game_oot = !strcmp(DM_GAME_ID, "0400486024DEC000")}, pdr.driverName);
     vka_enc_install();
     vka_gbar_install();   // on top of the encoder: sees every work command the replay records (vka_gbar.c)
     const VkPhysicalDeviceLimits *lim = &V.props.limits;
@@ -1640,10 +1640,11 @@ static int kg_ioctl(int fd, int req, ...) {
         struct kgsl_dcc *c = arg; atomic_fetch_add(&g_kf_ctx, 1);
         if (g_kg_tried && !(c->flags & KGSL_CONTEXT_PWR_CONSTRAINT)) { c->flags |= KGSL_CONTEXT_PWR_CONSTRAINT; atomic_fetch_add(&g_kf_added, 1); }
         // A driver that names no priority (Turnip) gets 8 of 0-15 from the kernel, and Android's own drawing (SurfaceFlinger: a screenshot, a recording, an overlay it blends) runs above it: the
-        // kernel stops the game's work half way and goes on later. On an Adreno 830 Turnip 27 does not come through every such stop: the kernel logs GPU writes to addresses nothing is
-        // mapped at (a leaf that flashes white in Ocarina of Time), or "Preemption Fault" and the device is lost. DM_VK_KGSL_PRIO sets it (restart; 1 the highest, 0 the kernel's choice;
-        // default 1 on Turnip with an Adreno 8xx, where it was measured, else 0)
-        unsigned id = V.props.deviceID >> 24, prio = c->flags & KGSL_CONTEXT_PRIORITY ? 0 : (unsigned)VKA_ENV("DM_VK_KGSL_PRIO", V.driver_id == VK_DRIVER_ID_MESA_TURNIP && (id == 0x44 || id == 8));
+        // kernel stops the game's work half way and goes on later. DM_VK_KGSL_PRIO names a priority (restart; 1 the highest; 0, the default, leaves the kernel's choice). It is off by
+        // default because of what was measured on an Adreno 830 (AYN Odin 3, Android 15). Turnip v27.0.0-R3: 1 stopped the GPU writes to addresses nothing is mapped at in Ocarina of Time
+        // (a leaf flashed white 30 times in 6.2 minutes of screen recording at 0, never in 8.3 minutes at 1). Turnip v27.0.0-R4: one start each at 0, 4 and 1 showed no such write, so 1 is
+        // not shown to be needed there, and Kirby Air Riders showed single bright frames at 1 while a screen recording ran, none at 0 or 4
+        unsigned prio = c->flags & KGSL_CONTEXT_PRIORITY ? 0 : (unsigned)VKA_ENV("DM_VK_KGSL_PRIO", 0);
         if (prio && prio < 16) {
             unsigned was = c->flags; c->flags |= prio << 12;
             if (!g_kf_ioctl(fd, req, arg)) { atomic_store(&g_kf_prio, prio); return 0; }
