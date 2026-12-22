@@ -1912,6 +1912,7 @@ int main(void) {
 #include <vulkan/vulkan_core.h>
 #include "dmsh_abi_vk.h"
 #define NIMG 2
+#define NBUCKET 4096
 #define vka_frame() 9u
 #define tbuf_mode() 1
 #define vka_tex_id_is_buffer(id) ((id) == 7)
@@ -1931,6 +1932,7 @@ int main(void) {
     assert(vka_tbuf_pending(7, 1));
     g_i[0] = (timg){.addr=tex.addr, .bytes=tex.bytes, .elems=tex.elems, .format=tex.format,
                     .is2d=1, .copied_frame=vka_frame(), .v=(VkImageView)(uintptr_t)3};
+    img_link(0);
     g_ni = 1;
     for (unsigned i = 0; i < sizeof dims / sizeof *dims; i++) {
         VkFormat fmt;
